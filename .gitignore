@@ -54,6 +54,8 @@ tmp/
 # User Project
 /*.jar
 /target
+CLAUDE.md
+*.hprof
 
 config.json
 mitmdump.exe

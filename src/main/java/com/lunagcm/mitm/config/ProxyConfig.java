@@ -9,8 +9,8 @@ public class ProxyConfig {
 
     // 代理监听地址和端口
     public static final String PROXY_LISTEN_ADDRESS = "0.0.0.0";
-    public static final int PROXY_DISPATCH_PORT = 8088; // 客户端连接到这个端口
-    public static final int PROXY_GAME_PORT = 22101; // 客户端连接到这个端口
+    public static final int PROXY_DISPATCH_PORT = 8085; // 客户端连接到这个端口
+    public static final int PROXY_GAME_PORT = 22100; // 客户端连接到这个端口
 
     // 密钥文件路径 (相对于 resources 目录)
     public static final String KEY_PATH_DISPATCH_KEY = "/keys/dispatchKey.bin";

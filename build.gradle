@@ -2,11 +2,8 @@
 plugins {
     // Java 核心插件，提供 Java 编译、测试等能力
     id 'java'
-    // Google Protobuf Gradle 插件，用于生成 Protobuf 和 gRPC 代码
-    // 请确保此版本与您的 Protobuf/gRPC 版本兼容
-    id 'com.google.protobuf' version '0.9.4' // 这是一个常用且稳定的版本
-    // Shadow 插件，用于构建包含所有依赖的“胖 JAR” (与 Maven assembly 插件类似)
-    id 'com.github.johnrengelman.shadow' version '8.1.1' // 最新版本可能不同，请检查
+    // Application 插件，用于构建 CLI 应用
+    id 'application'
 }
 
 // 项目元数据
@@ -19,9 +16,13 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
-// 设置编译时的编码
+// 设置编译时的编码和内存配置
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.fork = true
+    options.forkOptions.with {
+        memoryMaximumSize = "3000m"
+    }
 }
 
 // 定义项目依赖从哪里获取
@@ -72,46 +73,19 @@ dependencies {
     // ******************************************************
 }
 
-// Protobuf 插件配置
-protobuf {
-    // 配置 protoc 编译器
-    protoc {
-        artifact = "com.google.protobuf:protoc:${protobufVersion}"
-    }
-    // 配置 gRPC 代码生成插件
-    plugins {
-        grpc {
-            artifact = "io.grpc:protoc-gen-grpc-java:${grpcJavaVersion}"
-        }
-    }
-    // 告诉 protobuf 插件为所有 proto 文件生成 gRPC 代码
-    generateProtoTasks {
-        all().each { task ->
-            task.plugins {
-                grpc {} // 启用 gRPC 插件
-            }
-        }
-    }
-    // 默认情况下，生成的源文件会被自动添加到 main source set。
-    // 通常不需要像 Maven 那样显式配置 outputDirectory 或 clearOutputDirectory。
+// 应用程序配置
+application {
+    // 定义主类
+    getMainClass().set('com.lunagcm.mitm.LunaGCMitmProxy')
 }
 
-// Shadow 插件配置，用于构建包含所有依赖的自包含 JAR 包
-shadowJar {
-    // 设置输出 JAR 的文件名，例如：luna-gc-mitm-proxy-1.0-SNAPSHOT-all.jar
-    archiveClassifier.set('all')
+// JAR 插件配置
+jar {
     // 配置 JAR 包的 manifest 文件，指定主类
     manifest {
         attributes 'Main-Class': 'com.lunagcm.mitm.LunaGCMitmProxy'
     }
-    // 默认情况下，Shadow 插件会包含所有运行时依赖。
+
+    archiveBaseName = 'luna-gc-mitm-proxy'
 }
 
-// 资源文件配置 (与 Maven 默认行为一致，通常无需显式配置)
-sourceSets {
-    main {
-        resources {
-            srcDirs = ['src/main/resources']
-        }
-    }
-}

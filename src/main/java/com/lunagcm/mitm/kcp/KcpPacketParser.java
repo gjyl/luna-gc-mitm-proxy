@@ -2,9 +2,9 @@ package com.lunagcm.mitm.kcp;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Parser;
-import com.lunagcm.mitm.proto.game.proto.GetPlayerTokenReqOuterClass;
-import com.lunagcm.mitm.proto.game.proto.GetPlayerTokenRspOuterClass;
-import com.lunagcm.mitm.proto.game.proto.PacketHeadOuterClass;
+import emu.grasscutter.net.proto.GetPlayerTokenReqOuterClass;
+import emu.grasscutter.net.proto.GetPlayerTokenRspOuterClass;
+import emu.grasscutter.net.proto.PacketHeadOuterClass;
 import com.lunagcm.mitm.utils.HexUtils;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;

@@ -2,8 +2,8 @@ package com.lunagcm.mitm.kcp;
 
 import com.google.protobuf.GeneratedMessageV3;
 import com.lunagcm.mitm.crypto.CryptoUtil;
-import com.lunagcm.mitm.proto.game.proto.GetPlayerTokenReqOuterClass;
-import com.lunagcm.mitm.proto.game.proto.GetPlayerTokenRspOuterClass;
+import emu.grasscutter.net.proto.GetPlayerTokenReqOuterClass;
+import emu.grasscutter.net.proto.GetPlayerTokenRspOuterClass;
 import com.lunagcm.mitm.utils.HexUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

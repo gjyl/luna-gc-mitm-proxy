@@ -25,7 +25,6 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
     private final ConcurrentHashMap<Long, KcpSessionData> serverSessions = new ConcurrentHashMap<>();
 
     private final KcpPacketHandler packetHandler = new KcpPacketHandler();
-    private final KcpClient targetClient; // KCP client to the real game server
 
     public KcpGameProxy() {
         ChannelConfig channelConfig = new ChannelConfig();
@@ -35,7 +34,6 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
 
         this.init(this, channelConfig, new InetSocketAddress(ProxyConfig.PROXY_LISTEN_ADDRESS, ProxyConfig.PROXY_GAME_PORT));
 
-        targetClient = new KcpClient(); // Listener will be set per session
         LOGGER.info("KCP Game Proxy listening on {}:{}", ProxyConfig.PROXY_LISTEN_ADDRESS, ProxyConfig.PROXY_GAME_PORT);
         LOGGER.info("Forwarding KCP traffic to {}:{}", ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT);
     }
@@ -44,8 +42,14 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
     public void onConnected(Ukcp clientKcp) {
         LOGGER.info("[Proxy] Client {} connected (convId: {})", clientKcp.user().getRemoteAddress().toString(), clientKcp.getConv());
 
-        // For each new client, establish a new KCP connection to the real game server
-        targetClient.connect(new InetSocketAddress(ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT), new KcpListener() {
+        // Create ChannelConfig for the target server connection
+        ChannelConfig serverChannelConfig = new ChannelConfig();
+        serverChannelConfig.setUseConvChannel(true);
+        serverChannelConfig.setAckNoDelay(false);
+        serverChannelConfig.nodelay(true, 10, 2, true);
+
+        // Create listener for server-side events
+        KcpListener serverListener = new KcpListener() {
             @Override
             public void onConnected(Ukcp serverKcp) {
                 LOGGER.info("[Proxy] Connected to target server {}:{} (convId: {}) for client {}",
@@ -112,7 +116,16 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
             public void handleException(Throwable ex, Ukcp serverKcp) {
                 LOGGER.error("[Proxy] Exception in server-side KCP for convId {}: {}", serverKcp.getConv(), ex.getMessage(), ex);
             }
-        });
+        };
+
+        // Create a new KCP client for this specific client connection with the listener
+        KcpClient serverClient = new KcpClient();
+
+        // Set the listener for the client
+        serverClient.init(serverChannelConfig, serverListener);
+
+        // Connect to the target server
+        serverClient.connect(new InetSocketAddress(ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT), serverChannelConfig);
     }
 
     @Override

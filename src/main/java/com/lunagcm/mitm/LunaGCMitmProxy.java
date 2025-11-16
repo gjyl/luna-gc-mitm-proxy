@@ -20,7 +20,6 @@ public class LunaGCMitmProxy {
 
             // 3. Start KCP Game Proxy
             KcpGameProxy kcpProxy = new KcpGameProxy();
-            kcpProxy.start();
 
             LOGGER.info("LunaGC MITM Proxy started successfully.");
             // Keep the main thread alive
