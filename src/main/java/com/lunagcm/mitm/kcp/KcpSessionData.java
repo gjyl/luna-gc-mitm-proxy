@@ -41,10 +41,10 @@ public class KcpSessionData {
     }
 
     public InetSocketAddress getClientAddress() {
-        return (InetSocketAddress) clientUkcp.user().remoteAddress();
+        return (InetSocketAddress) clientUkcp.user().getRemoteAddress();
     }
 
     public InetSocketAddress getServerAddress() {
-        return (InetSocketAddress) serverUkcp.user().remoteAddress();
+        return (InetSocketAddress) serverUkcp.user().getRemoteAddress();
     }
 }
