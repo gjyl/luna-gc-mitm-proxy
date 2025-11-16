@@ -22,15 +22,87 @@ public class KcpPacketParser {
         // Log raw data for analysis
         LOGGER.debug("[{}] Raw data ({} bytes): {}", source, data.length, HexUtils.bytesToHex(data, 0, Math.min(32, data.length)));
 
-        // Based on LunaGC server analysis:
+        // Strategy 1: If we have an active session encryption, prioritize session key decryption
+        if (sessionData != null && sessionData.encryptionActive && sessionData.sessionXorKey != null) {
+            // Verify convId matches to prevent session cross-contamination
+            if (isValidSessionForConvId(sessionData, convId, source)) {
+                ParsedKcpPacket sessionPacket = trySessionKeyDecryption(data, source, convId, sessionData);
+                if (sessionPacket != null) {
+                    return sessionPacket;
+                }
 
-        // Special handling: First try to identify if this is an encrypted GetPlayerTokenReq
-        // If we can parse GetPlayerTokenReq, it means encryption is not yet active
+                // Session key decryption failed - this could indicate session desync
+                LOGGER.warn("[{}] Session key decryption failed for convId {}. Possible session desync.", source, convId);
+            } else {
+                LOGGER.warn("[{}] ConvId mismatch for session decryption. Expected {} for {}, got {}",
+                          source,
+                          source.equals("CLIENT") ? sessionData.clientConvId : sessionData.proxyToServerConvId,
+                          source, convId);
+            }
+        }
 
-        // Based on server logic: useSecretKey() ? this.encryptKey : Crypto.DISPATCH_KEY
-        // The challenge is we don't know when useSecretKey() becomes true without parsing the packet first
+        // Strategy 2: Initial connection or session not active - use DISPATCH_KEY
+        ParsedKcpPacket dispatchPacket = tryDispatchKeyDecryption(data, source, convId);
+        if (dispatchPacket != null) {
+            // If this is GetPlayerTokenReq, mark that session key exchange will follow
+            if (dispatchPacket.opcode == 3956) { // GetPlayerTokenReq opcode
+                LOGGER.info("[{}] GetPlayerTokenReq detected - session key exchange will follow", source);
+            }
+            return dispatchPacket;
+        }
 
-        // Strategy 1: Try with DISPATCH_KEY (server's default before useSecretKey=true)
+        // Strategy 3: Fallback decryption methods for edge cases
+        return tryFallbackDecryptionMethods(data, source, convId, sessionData);
+    }
+
+    /**
+     * Verify if the session is valid for the given convId and source
+     */
+    private static boolean isValidSessionForConvId(KcpSessionData sessionData, long convId, String source) {
+        if (source.equals("CLIENT")) {
+            return sessionData.clientConvId == convId;
+        } else {
+            return sessionData.proxyToServerConvId == convId;
+        }
+    }
+
+    /**
+     * Try to decrypt using session key (optimized for active sessions)
+     */
+    private static ParsedKcpPacket trySessionKeyDecryption(byte[] data, String source, long convId, KcpSessionData sessionData) {
+        byte[] sessionDecrypted = data.clone();
+
+        // Debug: Show before/after XOR transformation
+        if (data.length >= 8) {
+            LOGGER.debug("[{}] SESSION_XOR_KEY decrypt: {} -> {}",
+                        source,
+                        HexUtils.bytesToHex(data, 0, 8),
+                        HexUtils.bytesToHex(sessionDecrypted, 0, 8));
+        }
+
+        CryptoUtil.xor(sessionDecrypted, sessionData.sessionXorKey);
+
+        // Debug: Show after XOR
+        if (data.length >= 8) {
+            LOGGER.debug("[{}] SESSION_XOR_KEY after XOR: {}",
+                        source,
+                        HexUtils.bytesToHex(sessionDecrypted, 0, 8));
+        }
+
+        ParsedKcpPacket sessionPacket = tryParseWithDecryptedData(sessionDecrypted, source, convId, "SESSION_XOR_KEY");
+        if (sessionPacket != null) {
+            LOGGER.info("[{}] Successfully parsed with session XOR decryption", source);
+            return sessionPacket;
+        } else {
+            LOGGER.debug("[{}] Session XOR decryption failed - Magic number mismatch", source);
+            return null;
+        }
+    }
+
+    /**
+     * Try to decrypt using DISPATCH_KEY (optimized for initial connections)
+     */
+    private static ParsedKcpPacket tryDispatchKeyDecryption(byte[] data, String source, long convId) {
         byte[] dispatchDecrypted = data.clone();
         CryptoUtil.xor(dispatchDecrypted, CryptoUtil.DISPATCH_KEY);
 
@@ -45,54 +117,17 @@ public class KcpPacketParser {
         ParsedKcpPacket dispatchPacket = tryParseWithDecryptedData(dispatchDecrypted, source, convId, "DISPATCH_KEY");
         if (dispatchPacket != null) {
             LOGGER.debug("[{}] Successfully parsed with DISPATCH_KEY", source);
-
-            // If this is GetPlayerTokenReq, we should trigger session key establishment
-            if (dispatchPacket.opcode == 3956) { // GetPlayerTokenReq opcode
-                LOGGER.info("[{}] GetPlayerTokenReq detected - session key exchange will follow", source);
-            }
             return dispatchPacket;
         }
 
-        // Strategy 2: Try with session key (after GetPlayerTokenReq processed and useSecretKey=true)
-        if (sessionData != null && sessionData.encryptionActive && sessionData.sessionXorKey != null) {
-            byte[] sessionDecrypted = data.clone();
+        return null;
+    }
 
-            // Debug: Show before/after XOR transformation
-            if (data.length >= 8) {
-                LOGGER.debug("[{}] SESSION_XOR_KEY decrypt: {} -> {}",
-                            source,
-                            HexUtils.bytesToHex(data, 0, 8),
-                            HexUtils.bytesToHex(sessionDecrypted, 0, 8));
-            }
-
-            CryptoUtil.xor(sessionDecrypted, sessionData.sessionXorKey);
-
-            // Debug: Show after XOR
-            if (data.length >= 8) {
-                LOGGER.debug("[{}] SESSION_XOR_KEY after XOR: {}",
-                            source,
-                            HexUtils.bytesToHex(sessionDecrypted, 0, 8));
-            }
-
-            ParsedKcpPacket sessionPacket = tryParseWithDecryptedData(sessionDecrypted, source, convId, "SESSION_XOR_KEY");
-            if (sessionPacket != null) {
-                LOGGER.info("[{}] Successfully parsed with session XOR decryption", source);
-                return sessionPacket;
-            } else {
-                LOGGER.debug("[{}] Session XOR decryption failed - Magic number mismatch", source);
-            }
-        } else {
-            // Debug: Log why session decryption was skipped
-            if (sessionData == null) {
-                LOGGER.debug("[{}] Session data is null - cannot use session XOR decryption", source);
-            } else if (!sessionData.encryptionActive) {
-                LOGGER.debug("[{}] Session encryption not active - cannot use session XOR decryption", source);
-            } else if (sessionData.sessionXorKey == null) {
-                LOGGER.debug("[{}] Session XOR key is null - cannot use session XOR decryption", source);
-            }
-        }
-
-        // Strategy 3: Try with default ENCRYPT_KEY (might be the correct initial key)
+    /**
+     * Try fallback decryption methods for edge cases
+     */
+    private static ParsedKcpPacket tryFallbackDecryptionMethods(byte[] data, String source, long convId, KcpSessionData sessionData) {
+        // Strategy 3.1: Try with default ENCRYPT_KEY (might be the correct initial key)
         byte[] defaultDecrypted = data.clone();
         CryptoUtil.xor(defaultDecrypted, CryptoUtil.ENCRYPT_KEY);
 
@@ -102,14 +137,14 @@ public class KcpPacketParser {
             return defaultPacket;
         }
 
-        // Strategy 4: Try without decryption (control packets might be unencrypted)
+        // Strategy 3.2: Try without decryption (control packets might be unencrypted)
         ParsedKcpPacket plainPacket = tryParseWithoutDecryption(data, source, convId);
         if (plainPacket != null) {
             LOGGER.debug("[{}] Successfully parsed without decryption", source);
             return plainPacket;
         }
 
-        // Strategy 5: If all failed, we might need to wait for session key establishment
+        // Strategy 3.3: If all failed, we might need to wait for session key establishment
         LOGGER.debug("[{}] All decryption methods failed - packet might be encrypted with unknown key", source);
 
         // If all strategies failed, log detailed failure information

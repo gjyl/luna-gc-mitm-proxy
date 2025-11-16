@@ -3,7 +3,8 @@ package com.lunagcm.mitm.kcp;
 import com.google.protobuf.GeneratedMessageV3;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.lunagcm.mitm.crypto.CryptoUtil;
-import com.lunagcm.mitm.proto.PacketOpcodes;
+import emu.grasscutter.net.packet.PacketOpcodes;
+import emu.grasscutter.net.packet.PacketOpcodesUtils;
 import emu.grasscutter.net.proto.GetPlayerTokenReqOuterClass;
 import emu.grasscutter.net.proto.GetPlayerTokenRspOuterClass;
 import emu.grasscutter.net.proto.PacketHeadOuterClass;
@@ -19,7 +20,7 @@ public class KcpPacketHandler {
     public void handleClientPacket(KcpPacketParser.ParsedKcpPacket packet, KcpSessionData sessionData) {
         // Use dynamic parsing for better opcode detection
         String opcodeName = packet.getOpcodeName();
-        boolean isLoop = PacketOpcodes.isLoopPacket(packet.opcode);
+        boolean isLoop = PacketOpcodesUtils.LOOP_PACKETS.contains(packet.opcode);
 
         // Enhanced logging with dynamic opcode name and loop packet detection
         // Only log non-loop packets at INFO level to reduce noise
@@ -63,7 +64,7 @@ public class KcpPacketHandler {
     public void handleServerPacket(KcpPacketParser.ParsedKcpPacket packet, KcpSessionData sessionData) {
         // Use dynamic parsing for better opcode detection
         String opcodeName = packet.getOpcodeName();
-        boolean isLoop = PacketOpcodes.isLoopPacket(packet.opcode);
+        boolean isLoop = PacketOpcodesUtils.LOOP_PACKETS.contains(packet.opcode);
 
         // Enhanced logging with dynamic opcode name and loop packet detection
         // Only log non-loop packets at INFO level to reduce noise

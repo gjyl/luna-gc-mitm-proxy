@@ -6,7 +6,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.google.protobuf.InvalidProtocolBufferException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,17 +44,8 @@ public class DynamicProtoParser {
      */
     private static void initializeOpcodeMappings() {
         try {
-            // Load PacketOpcodes class using reflection - try both possible locations
-            Class<?> packetOpcodesClass = null;
-            try {
-                packetOpcodesClass = Class.forName("com.lunagcm.mitm.proto.PacketOpcodes");
-            } catch (ClassNotFoundException e1) {
-                try {
-                    packetOpcodesClass = Class.forName("emu.grasscutter.net.packet.PacketOpcodes");
-                } catch (ClassNotFoundException e2) {
-                    throw new ClassNotFoundException("Could not find PacketOpcodes class in either location");
-                }
-            }
+            // Load PacketOpcodes class from Grasscutter
+            Class<?> packetOpcodesClass = Class.forName("emu.grasscutter.net.packet.PacketOpcodes");
 
             // Iterate through all static fields to get opcode constants
             for (Field field : packetOpcodesClass.getDeclaredFields()) {
@@ -153,11 +143,6 @@ public class DynamicProtoParser {
         // Get opcode name
         String opcodeName = OPCODE_NAME_CACHE.getOrDefault(opcode, "UNKNOWN_" + opcode);
 
-        // Check for empty payload (common for some packet types)
-        if (payload.length == 0) {
-            return new ParsedProtoMessage(opcode, opcodeName, "Empty payload", null);
-        }
-
         LOGGER.debug("Parsing opcode {} ({}) with {} bytes", opcode, opcodeName, payload.length);
 
         // Try to parse with known proto class
@@ -166,7 +151,7 @@ public class DynamicProtoParser {
             try {
                 Method parseMethod = getParseMethod(messageClass);
                 if (parseMethod != null) {
-                    Object message = parseMethod.invoke(null, payload);
+                    Object message = parseMethod.invoke(null, (Object) payload);
                     LOGGER.debug("Successfully parsed opcode {} with class {}", opcode, messageClass.getSimpleName());
                     return new ParsedProtoMessage(opcode, opcodeName, messageClass.getSimpleName(), message);
                 }
@@ -185,7 +170,7 @@ public class DynamicProtoParser {
                 Class<?> inferredClass = Class.forName(inferredClassName);
                 Method parseMethod = getParseMethod(inferredClass);
                 if (parseMethod != null) {
-                    Object message = parseMethod.invoke(null, payload);
+                    Object message = parseMethod.invoke(null, (Object) payload);
                     // Cache for future use
                     MESSAGE_CLASS_CACHE.put(opcode, inferredClass);
                     LOGGER.info("Successfully parsed opcode {} with inferred class {}", opcode, inferredClass.getSimpleName());
