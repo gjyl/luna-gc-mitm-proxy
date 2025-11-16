@@ -183,6 +183,23 @@ public class DynamicProtoParser {
             LOGGER.debug("Could not infer proto class name for opcode {} ({})", opcode, opcodeName);
         }
 
+        // Try obfuscated proto parsing as fallback
+        if (ObfuscatedProtoParser.hasObfuscatedDefinition(opcode)) {
+            LOGGER.debug("Trying obfuscated proto parsing for opcode {}", opcode);
+            try {
+                ObfuscatedProtoParser.ObfuscatedParseResult obfuscatedResult =
+                    ObfuscatedProtoParser.parseObfuscatedMessage(opcode, payload);
+
+                if (obfuscatedResult.parsedSuccessfully) {
+                    LOGGER.info("Successfully parsed opcode {} with obfuscated proto {}", opcode, obfuscatedResult.messageName);
+                    // Use obfuscated message name for better identification
+                    return new ParsedProtoMessage(opcode, obfuscatedResult.messageName, "ObfuscatedProto", obfuscatedResult.getDisplayString());
+                }
+            } catch (Exception e) {
+                LOGGER.debug("Obfuscated proto parsing failed for opcode {}: {}", opcode, e.getMessage());
+            }
+        }
+
         // If all parsing attempts fail, return raw data info
         LOGGER.debug("Returning raw data for opcode {} ({} bytes)", opcode, payload.length);
         return new ParsedProtoMessage(opcode, opcodeName, "Raw data", payload);
@@ -206,7 +223,19 @@ public class DynamicProtoParser {
      * Get the opcode name for a given opcode
      */
     public static String getOpcodeName(int opcode) {
-        return OPCODE_NAME_CACHE.getOrDefault(opcode, "UNKNOWN_" + opcode);
+        // First try the regular opcode name cache
+        String regularName = OPCODE_NAME_CACHE.get(opcode);
+        if (regularName != null) {
+            return regularName;
+        }
+
+        // Try obfuscated proto names as fallback
+        String obfuscatedName = ObfuscatedProtoParser.getObfuscatedMessageName(opcode);
+        if (obfuscatedName != null) {
+            return obfuscatedName;
+        }
+
+        return "UNKNOWN_" + opcode;
     }
 
     /**
