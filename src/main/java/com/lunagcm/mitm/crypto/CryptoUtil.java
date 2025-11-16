@@ -42,28 +42,41 @@ public final class CryptoUtil {
         ENCRYPT_SEED_BUFFER = FileUtils.readResource(ProxyConfig.KEY_PATH_ENCRYPT_SEED_BUFFER);
 
         try {
+            // Load and parse PKCS#8 PEM private key
+            String signingKeyPEM = new String(FileUtils.readResource(ProxyConfig.KEY_PATH_SIGNING_KEY))
+                    .replace("-----BEGIN PRIVATE KEY-----", "")
+                    .replace("-----END PRIVATE KEY-----", "")
+                    .replaceAll("\\s", "");
+            byte[] signingKeyBytes = Base64.decode(signingKeyPEM);
             CUR_SIGNING_KEY = KeyFactory.getInstance("RSA")
-                    .generatePrivate(new PKCS8EncodedKeySpec(FileUtils.readResource(ProxyConfig.KEY_PATH_SIGNING_KEY)));
+                    .generatePrivate(new PKCS8EncodedKeySpec(signingKeyBytes));
 
-            Pattern pattern = Pattern.compile("([0-9]*)_Pub\\.der");
-            // Assuming getPathsFromResource correctly handles resources from classpath
-            for (Path path : FileUtils.getPathsFromResource(ProxyConfig.KEY_PATH_GAME_KEYS_DIR).toList()) { // .toList() to fix stream closed issue
-                if (path.toString().endsWith("_Pub.der")) {
-                    var m = pattern.matcher(path.getFileName().toString());
+            // Load Game Keys (Public) - only PEM format
+            Pattern publicKeyPattern = Pattern.compile("game_key_([0-9]*)_public\\.pem");
+            for (Path path : FileUtils.getPathsFromResource(ProxyConfig.KEY_PATH_GAME_KEYS_DIR).toList()) {
+                if (path.toString().contains("game_key_") && path.toString().endsWith("_public.pem")) {
+                    var m = publicKeyPattern.matcher(path.getFileName().toString());
                     if (m.matches()) {
-                        var key = KeyFactory.getInstance("RSA")
-                                .generatePublic(new X509EncodedKeySpec(FileUtils.read(path)));
-                        ENCRYPTION_KEYS.put(Integer.valueOf(m.group(1)), key);
+                        String pemContent = new String(FileUtils.read(path));
+                        // Parse PKCS#8 PEM public key
+                        String publicKeyPEM = pemContent
+                                .replace("-----BEGIN PUBLIC KEY-----", "")
+                                .replace("-----END PUBLIC KEY-----", "")
+                                .replaceAll("\\s", "");
+                        byte[] encoded = Base64.decode(publicKeyPEM);
+                        X509EncodedKeySpec keySpec = new X509EncodedKeySpec(encoded);
+                        PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(keySpec);
+                        ENCRYPTION_KEYS.put(Integer.valueOf(m.group(1)), publicKey);
                     }
                 }
             }
             // Load Game Keys (Private) for MITM to decrypt serverRandKey
             Pattern privateKeyPattern = Pattern.compile("game_key_([0-9]*)_private\\.pem");
-            for (Path path : FileUtils.getPathsFromResource("/keys").toList()) { // Scan /keys dir
+            for (Path path : FileUtils.getPathsFromResource(ProxyConfig.KEY_PATH_GAME_KEYS_DIR).toList()) {
                 if (path.toString().contains("game_key_") && path.toString().endsWith("_private.pem")) {
                     var m = privateKeyPattern.matcher(path.getFileName().toString());
                     if (m.matches()) {
-                        String pemContent = new String(Files.readAllBytes(path));
+                        String pemContent = new String(FileUtils.read(path));
                         // Parse PKCS#8 PEM private key
                         String privateKeyPEM = pemContent
                                 .replace("-----BEGIN PRIVATE KEY-----", "")
@@ -77,14 +90,15 @@ public final class CryptoUtil {
                 }
             }
 
-            // Load Server Signing Public Key
-            Path signingPubPath = Path.of(Objects.requireNonNull(FileUtils.class.getResource("/keys/server_signing_public.pem")).toURI());
-            String signingPubPEM = new String(Files.readAllBytes(signingPubPath))
+            // Load Server Signing Public Key using consistent FileUtils method
+            String signingPubPEM = new String(FileUtils.readResource("/keys/server_signing_public.pem"))
                     .replace("-----BEGIN PUBLIC KEY-----", "")
                     .replace("-----END PUBLIC KEY-----", "")
                     .replaceAll("\\s", "");
             X509EncodedKeySpec pubKeySpec = new X509EncodedKeySpec(Base64.decode(signingPubPEM));
             SERVER_SIGNING_PUBLIC_KEY = KeyFactory.getInstance("RSA").generatePublic(pubKeySpec);
+
+            LOGGER.info("Loaded {} public keys and {} private keys", ENCRYPTION_KEYS.size(), KEY_ID_PRIVATE_KEYS.size());
 
         } catch (Exception e) {
             LOGGER.error("An error occurred while loading keys.", e);

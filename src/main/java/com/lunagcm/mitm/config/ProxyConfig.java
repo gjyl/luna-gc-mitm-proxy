@@ -17,6 +17,6 @@ public class ProxyConfig {
     public static final String KEY_PATH_DISPATCH_SEED = "/keys/dispatchSeed.bin";
     public static final String KEY_PATH_ENCRYPT_KEY = "/keys/secretKey.bin";
     public static final String KEY_PATH_ENCRYPT_SEED_BUFFER = "/keys/secretKeyBuffer.bin";
-    public static final String KEY_PATH_SIGNING_KEY = "/keys/SigningKey.der";
-    public static final String KEY_PATH_GAME_KEYS_DIR = "/keys/game_keys";
+    public static final String KEY_PATH_SIGNING_KEY = "/keys/server_signing_private.pem"; // 使用 PKCS#8 格式
+    public static final String KEY_PATH_GAME_KEYS_DIR = "/keys"; // PKCS#8 游戏密钥在根目录
 }

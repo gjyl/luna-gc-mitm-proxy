@@ -45,32 +45,92 @@ public class DispatchProxy implements Runnable {
         try (InputStream clientIn = clientSocket.getInputStream();
              OutputStream clientOut = clientSocket.getOutputStream()) {
 
-            byte[] requestBytes = clientIn.readNBytes(8192); // Read initial request line and headers
-            String requestLine = new String(requestBytes, StandardCharsets.UTF_8).split("\n")[0];
-            
-            // Simple HTTP request parsing
-            Pattern getPattern = Pattern.compile("GET (.+) HTTP/1\\.1");
-            Matcher matcher = getPattern.matcher(requestLine);
+            // Read HTTP request properly - read until end of headers (\r\n\r\n)
+            StringBuilder httpRequestBuilder = new StringBuilder();
+            byte[] buffer = new byte[1024];
+            boolean headersComplete = false;
 
-            if (!matcher.matches()) {
-                LOGGER.warn("Unhandled HTTP request: {}", requestLine);
+            while (!headersComplete) {
+                int bytesRead = clientIn.read(buffer);
+                if (bytesRead == -1) break;
+
+                httpRequestBuilder.append(new String(buffer, 0, bytesRead, StandardCharsets.UTF_8));
+
+                // Check for end of headers
+                if (httpRequestBuilder.toString().contains("\r\n\r\n")) {
+                    headersComplete = true;
+                }
+            }
+
+            String fullRequest = httpRequestBuilder.toString();
+            if (fullRequest.isEmpty()) {
+                LOGGER.warn("Empty HTTP request received");
                 return;
             }
 
-            String path = matcher.group(1);
+            String requestLine = fullRequest.split("\n")[0].trim();
+            LOGGER.debug("Full request: {}", fullRequest);
+            LOGGER.debug("Request line: [{}]", requestLine);
+
+            // Simple HTTP request parsing - handle both GET and POST
+            Pattern getPattern = Pattern.compile("GET\\s+(.+)\\s+HTTP/1\\.1", Pattern.CASE_INSENSITIVE);
+            Pattern postPattern = Pattern.compile("POST\\s+(.+)\\s+HTTP/1\\.1", Pattern.CASE_INSENSITIVE);
+
+            Matcher getMatcher = getPattern.matcher(requestLine);
+            Matcher postMatcher = postPattern.matcher(requestLine);
+
+            LOGGER.debug("GET pattern matches: {}", getMatcher.matches());
+            LOGGER.debug("POST pattern matches: {}", postMatcher.matches());
+
+            String path;
+            boolean isGetRequest = false;
+            boolean isPostRequest = false;
+
+            if (getMatcher.matches()) {
+                path = getMatcher.group(1);
+                isGetRequest = true;
+                LOGGER.debug("Parsed GET path: {}", path);
+            } else if (postMatcher.matches()) {
+                path = postMatcher.group(1);
+                isPostRequest = true;
+                LOGGER.debug("Parsed POST path: {}", path);
+            } else {
+                LOGGER.warn("Unhandled HTTP request: [{}]", requestLine);
+                return;
+            }
+
             URI targetUri = URI.create(String.format("http://%s:%d%s", ProxyConfig.TARGET_DISPATCH_HOST, ProxyConfig.TARGET_DISPATCH_PORT, path));
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(targetUri);
-            
-            // Reconstruct request headers (simple version)
-            String fullRequest = new String(requestBytes, StandardCharsets.UTF_8);
+            // Reconstruct request headers (skip restricted headers)
             for (String line : fullRequest.split("\n")) {
                 if (line.contains(": ")) {
                     String[] parts = line.split(": ", 2);
-                    requestBuilder.header(parts[0], parts[1].trim());
+                    String headerName = parts[0].trim();
+                    String headerValue = parts[1].trim();
+
+                    // Skip restricted headers that Java HttpClient handles automatically
+                    if (!headerName.equalsIgnoreCase("Host") &&
+                        !headerName.equalsIgnoreCase("Connection") &&
+                        !headerName.equalsIgnoreCase("Content-Length")) {
+                        requestBuilder.header(headerName, headerValue);
+                    }
                 }
             }
-            HttpRequest request = requestBuilder.GET().build();
+
+            // Set appropriate HTTP method
+            HttpRequest request;
+            if (isGetRequest) {
+                request = requestBuilder.GET().build();
+            } else if (isPostRequest) {
+                // Extract body from POST request
+                String[] requestParts = fullRequest.split("\r\n\r\n", 2);
+                String body = requestParts.length > 1 ? requestParts[1] : "";
+                request = requestBuilder.POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            } else {
+                LOGGER.error("Unknown HTTP method for request: {}", requestLine);
+                return;
+            }
 
             LOGGER.debug("Forwarding HTTP request: {} -> {}", clientSocket.getInetAddress(), targetUri);
 

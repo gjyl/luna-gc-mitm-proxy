@@ -118,14 +118,15 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
             }
         };
 
-        // Create a new KCP client for this specific client connection with the listener
+        // Create a new KCP client for this specific client connection
         KcpClient serverClient = new KcpClient();
 
-        // Set the listener for the client
+        // Initialize the client with configuration and listener
         serverClient.init(serverChannelConfig, serverListener);
 
         // Connect to the target server
-        serverClient.connect(new InetSocketAddress(ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT), serverChannelConfig);
+        serverClient.connect(new InetSocketAddress(ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT),
+                           serverChannelConfig);
     }
 
     @Override
