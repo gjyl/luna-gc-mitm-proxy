@@ -342,7 +342,8 @@ public class KcpPacketParser {
             if (dynamicParsedMessage != null) {
                 return dynamicParsedMessage.opcodeName;
             }
-            return "UNKNOWN_" + opcode;
+            // Fallback to DynamicProtoParser for opcode name mapping
+            return DynamicProtoParser.getOpcodeName(opcode);
         }
 
         /**
