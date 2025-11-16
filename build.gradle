@@ -59,6 +59,9 @@ dependencies {
     implementation "io.grpc:grpc-protobuf:${grpcJavaVersion}"
     implementation "io.grpc:grpc-stub:${grpcJavaVersion}"
 
+    // ZeroMQ hashing library (required by KCP)
+    implementation 'net.openhft:zero-allocation-hashing:0.16'
+
     // ******************************************************
     // 以下是您添加的本地 JAR 依赖，这是 Gradle 简化之处！
     // 确保这些JAR文件位于项目根目录下的 'lib' 文件夹中
