@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+
+    <!-- 控制台输出 -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} -- %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 文件输出 -->
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>logs/mitm-proxy.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+            <fileNamePattern>logs/mitm-proxy.%d{yyyy-MM-dd}.%i.log</fileNamePattern>
+            <maxFileSize>50MB</maxFileSize>
+            <maxHistory>7</maxHistory>
+            <totalSizeCap>1GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} -- %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- KCP 底层日志级别设为 WARN，减少详细输出 -->
+    <logger name="kcp.highway" level="WARN"/>
+    <logger name="kcp.highway.Kcp" level="WARN"/>
+    <logger name="kcp.highway.Ukcp" level="WARN"/>
+    <logger name="kcp.highway.WriteTask" level="WARN"/>
+    <logger name="kcp.highway.ReadTask" level="WARN"/>
+    <logger name="io.netty" level="INFO"/>
+
+    <!-- 代理应用的日志级别 -->
+    <logger name="com.lunagcm.mitm" level="INFO"/>
+    <logger name="com.lunagcm.mitm.kcp.KcpGameProxy" level="INFO"/>
+
+    <!-- 数据包处理详细信息设为 DEBUG -->
+    <logger name="com.lunagcm.mitm.kcp.KcpPacketParser" level="DEBUG"/>
+    <logger name="com.lunagcm.mitm.kcp.KcpPacketHandler" level="DEBUG"/>
+
+    <!-- 根日志级别 -->
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="FILE"/>
+    </root>
+
+</configuration>

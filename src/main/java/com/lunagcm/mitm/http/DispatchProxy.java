@@ -46,6 +46,24 @@ public class DispatchProxy implements Runnable {
         return STATUS_TEXTS.getOrDefault(statusCode, "Unknown");
     }
 
+    /**
+     * Checks if a header name is restricted by Java HttpClient.
+     * Java HttpClient doesn't allow setting certain headers for security reasons.
+     */
+    private static boolean isRestrictedHeader(String headerName) {
+        if (headerName == null) return true;
+
+        String lowerName = headerName.toLowerCase();
+        return switch (lowerName) {
+            case "host", "connection", "content-length", "expect", "upgrade",
+                 "via", "warning", "transfer-encoding", "te", "trailer",
+                 "proxy-authorization", "proxy-connection", "max-forwards",
+                 "origin", "referer", "cookie", "set-cookie", "authorization",
+                 "proxy-authenticate", "www-authenticate", "authentication-info" -> true;
+            default -> false;
+        };
+    }
+
     public void start() throws IOException {
         serverSocket = new ServerSocket(ProxyConfig.PROXY_DISPATCH_PORT);
         LOGGER.info("HTTP Dispatch Proxy listening on {}:{}", ProxyConfig.PROXY_LISTEN_ADDRESS, ProxyConfig.PROXY_DISPATCH_PORT);
@@ -222,9 +240,7 @@ public class DispatchProxy implements Runnable {
                     String headerValue = parts[1].trim();
 
                     // Skip restricted headers that Java HttpClient handles automatically
-                    if (!headerName.equalsIgnoreCase("Host") &&
-                        !headerName.equalsIgnoreCase("Connection") &&
-                        !headerName.equalsIgnoreCase("Content-Length")) {
+                    if (!isRestrictedHeader(headerName)) {
                         requestBuilder.header(headerName, headerValue);
                     }
                 }

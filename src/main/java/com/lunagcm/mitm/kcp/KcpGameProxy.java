@@ -28,14 +28,14 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
 
     public KcpGameProxy() {
         ChannelConfig channelConfig = new ChannelConfig();
-        // Match LunaGC server configuration exactly
+        // Optimized for local proxy scenario
         channelConfig.setUseConvChannel(true);
-        channelConfig.setAckNoDelay(false);
-        channelConfig.nodelay(true, 10, 2, true); // Using 10ms as default kcpInterval
+        channelConfig.setAckNoDelay(true); // Enable immediate ACK for local connections
+        channelConfig.nodelay(true, 5, 2, true); // Reduce interval to 5ms for local connections
         channelConfig.setMtu(1400);
-        channelConfig.setSndwnd(256);
-        channelConfig.setRcvwnd(256);
-        channelConfig.setTimeoutMillis(30 * 1000); // 30s
+        channelConfig.setSndwnd(128); // Reduce window size for local connections
+        channelConfig.setRcvwnd(128); // Reduce window size for local connections
+        channelConfig.setTimeoutMillis(10 * 1000); // Reduce timeout to 10s for local connections
 
         this.init(this, channelConfig, new InetSocketAddress(ProxyConfig.PROXY_LISTEN_ADDRESS, ProxyConfig.PROXY_GAME_PORT));
 
@@ -51,15 +51,15 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
         KcpSessionData sessionData = new KcpSessionData(clientKcp.getConv(), clientKcp, null);
         clientSessions.put(clientKcp.getConv(), sessionData);
 
-        // Create ChannelConfig for the target server connection - match server config exactly
+        // Create ChannelConfig for the target server connection - optimized for local proxy
         ChannelConfig serverChannelConfig = new ChannelConfig();
         serverChannelConfig.setUseConvChannel(true);
-        serverChannelConfig.setAckNoDelay(false);
-        serverChannelConfig.nodelay(true, 10, 2, true);
+        serverChannelConfig.setAckNoDelay(true); // Enable immediate ACK for local connections
+        serverChannelConfig.nodelay(true, 5, 2, true); // Reduce interval to 5ms for local connections
         serverChannelConfig.setMtu(1400);
-        serverChannelConfig.setSndwnd(256);
-        serverChannelConfig.setRcvwnd(256);
-        serverChannelConfig.setTimeoutMillis(30 * 1000); // 30s
+        serverChannelConfig.setSndwnd(128); // Reduce window size for local connections
+        serverChannelConfig.setRcvwnd(128); // Reduce window size for local connections
+        serverChannelConfig.setTimeoutMillis(10 * 1000); // Reduce timeout to 10s for local connections
 
         // Create listener for server-side events
         KcpListener serverListener = new KcpListener() {
@@ -99,11 +99,11 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
                 byte[] originalBytes = readByteBuf(buf);
 
                 // Log packet for debugging (without parsing)
-                LOGGER.debug("[Proxy] Received {} bytes from server {} (convId: {})",
+                LOGGER.info("[Proxy] Received {} bytes from server {} (convId: {})",
                             originalBytes.length, serverKcp.getConv(), serverKcp.getConv());
 
                 // Forward raw bytes to client - let the client handle packet parsing
-                LOGGER.debug("[Proxy] Forwarding {} bytes from server {} to client (convId: {})",
+                LOGGER.info("[Proxy] Forwarding {} bytes from server {} to client (convId: {})",
                             originalBytes.length, serverKcp.getConv(), sessionData.clientConvId);
                 ByteBuf forwardBuf = Unpooled.wrappedBuffer(originalBytes);
                 sessionData.clientUkcp.write(forwardBuf);
@@ -151,7 +151,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
         byte[] originalBytes = readByteBuf(buf);
 
         // Log packet for debugging (without parsing)
-        LOGGER.debug("[Proxy] Received {} bytes from client {} (convId: {})",
+        LOGGER.info("[Proxy] Received {} bytes from client {} (convId: {})",
                     originalBytes.length, clientKcp.getConv(), clientKcp.getConv());
 
         // Check if server connection is ready
@@ -168,7 +168,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
         }
 
         // Forward raw bytes to server - let the server handle packet parsing
-        LOGGER.debug("[Proxy] Forwarding {} bytes from client {} to server (convId: {})",
+        LOGGER.info("[Proxy] Forwarding {} bytes from client {} to server (convId: {})",
                     originalBytes.length, clientKcp.getConv(), sessionData.proxyToServerConvId);
         ByteBuf forwardBuf = Unpooled.wrappedBuffer(originalBytes);
         sessionData.serverUkcp.write(forwardBuf);
