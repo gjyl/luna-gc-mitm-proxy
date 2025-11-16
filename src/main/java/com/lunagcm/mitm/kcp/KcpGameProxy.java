@@ -69,7 +69,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
                         ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT, serverKcp.getConv(), clientKcp.user().getRemoteAddress().toString());
 
                 // Update the session data with the server connection
-                sessionData.serverUkcp = serverKcp;
+                sessionData.setServerUkcp(serverKcp);
                 serverSessions.put(serverKcp.getConv(), sessionData); // Map server's conv_id back to session
 
                 // Process any pending client packets that arrived before server was ready
@@ -98,7 +98,22 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
                 // Read the application data from KCP layer
                 byte[] originalBytes = readByteBuf(buf);
 
-                // Log packet for debugging (without parsing)
+                // Parse and analyze the packet
+                try {
+                    KcpPacketParser.ParsedKcpPacket parsedPacket = KcpPacketParser.parse(
+                        originalBytes, "SERVER", serverKcp.getConv(), sessionData);
+
+                    if (parsedPacket != null) {
+                        LOGGER.info("[Proxy] Server packet parsed successfully - calling handleServerPacket for opcode {}", parsedPacket.opcode);
+                        // Handle the parsed packet
+                        packetHandler.handleServerPacket(parsedPacket, sessionData);
+                    } else {
+                        LOGGER.debug("[Proxy] Server packet parsing returned null for {} bytes", originalBytes.length);
+                    }
+                } catch (Exception e) {
+                    LOGGER.debug("[Proxy] Failed to parse server packet: {}", e.getMessage());
+                }
+
                 LOGGER.info("[Proxy] Received {} bytes from server {} (convId: {})",
                             originalBytes.length, serverKcp.getConv(), serverKcp.getConv());
 
@@ -150,7 +165,22 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
         // Read the application data from KCP layer
         byte[] originalBytes = readByteBuf(buf);
 
-        // Log packet for debugging (without parsing)
+        // Parse and analyze the packet
+        try {
+            KcpPacketParser.ParsedKcpPacket parsedPacket = KcpPacketParser.parse(
+                originalBytes, "CLIENT", clientKcp.getConv(), sessionData);
+
+            if (parsedPacket != null) {
+                LOGGER.info("[Proxy] Client packet parsed successfully - calling handleClientPacket for opcode {}", parsedPacket.opcode);
+                // Handle the parsed packet
+                packetHandler.handleClientPacket(parsedPacket, sessionData);
+            } else {
+                LOGGER.debug("[Proxy] Client packet parsing returned null for {} bytes", originalBytes.length);
+            }
+        } catch (Exception e) {
+            LOGGER.debug("[Proxy] Failed to parse client packet: {}", e.getMessage());
+        }
+
         LOGGER.info("[Proxy] Received {} bytes from client {} (convId: {})",
                     originalBytes.length, clientKcp.getConv(), clientKcp.getConv());
 

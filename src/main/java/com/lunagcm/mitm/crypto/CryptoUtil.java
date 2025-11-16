@@ -41,6 +41,10 @@ public final class CryptoUtil {
         ENCRYPT_KEY = FileUtils.readResource(ProxyConfig.KEY_PATH_ENCRYPT_KEY);
         ENCRYPT_SEED_BUFFER = FileUtils.readResource(ProxyConfig.KEY_PATH_ENCRYPT_SEED_BUFFER);
 
+        // Debug key loading
+        LOGGER.info("Loaded keys - DISPATCH_KEY: {} bytes, ENCRYPT_KEY: {} bytes",
+                   DISPATCH_KEY.length, ENCRYPT_KEY.length);
+
         try {
             // Load and parse PKCS#8 PEM private key
             String signingKeyPEM = new String(FileUtils.readResource(ProxyConfig.KEY_PATH_SIGNING_KEY))

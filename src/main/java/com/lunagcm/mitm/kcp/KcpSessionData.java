@@ -37,6 +37,9 @@ public class KcpSessionData {
 
     public void setServerUkcp(Ukcp serverUkcp) {
         this.serverUkcp = serverUkcp;
+        if (serverUkcp != null) {
+            this.proxyToServerConvId = serverUkcp.getConv(); // Update conv_id when server connection is established
+        }
     }
 
     public Ukcp getClientUkcp() {
