@@ -5,6 +5,7 @@ import com.lunagcm.mitm.crypto.CryptoUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -15,6 +16,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,6 +25,26 @@ public class DispatchProxy implements Runnable {
     private static final Logger LOGGER = LoggerFactory.getLogger(DispatchProxy.class);
     private ServerSocket serverSocket;
     private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    // HTTP status text mapping
+    private static final Map<Integer, String> STATUS_TEXTS = new HashMap<>();
+    static {
+        STATUS_TEXTS.put(200, "OK");
+        STATUS_TEXTS.put(201, "Created");
+        STATUS_TEXTS.put(204, "No Content");
+        STATUS_TEXTS.put(302, "Found");
+        STATUS_TEXTS.put(400, "Bad Request");
+        STATUS_TEXTS.put(401, "Unauthorized");
+        STATUS_TEXTS.put(403, "Forbidden");
+        STATUS_TEXTS.put(404, "Not Found");
+        STATUS_TEXTS.put(500, "Internal Server Error");
+        STATUS_TEXTS.put(502, "Bad Gateway");
+        STATUS_TEXTS.put(503, "Service Unavailable");
+    }
+
+    private static String getStatusText(int statusCode) {
+        return STATUS_TEXTS.getOrDefault(statusCode, "Unknown");
+    }
 
     public void start() throws IOException {
         serverSocket = new ServerSocket(ProxyConfig.PROXY_DISPATCH_PORT);
@@ -45,31 +68,118 @@ public class DispatchProxy implements Runnable {
         try (InputStream clientIn = clientSocket.getInputStream();
              OutputStream clientOut = clientSocket.getOutputStream()) {
 
-            // Read HTTP request properly - read until end of headers (\r\n\r\n)
-            StringBuilder httpRequestBuilder = new StringBuilder();
+            // Read HTTP request properly - read headers and body
+            ByteArrayOutputStream fullRequestBytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[1024];
             boolean headersComplete = false;
+            StringBuilder headerBuilder = new StringBuilder();
+            int contentLength = 0;
+            boolean isChunked = false;
 
+            int totalBytesRead = 0;
             while (!headersComplete) {
                 int bytesRead = clientIn.read(buffer);
-                if (bytesRead == -1) break;
+                if (bytesRead == -1) {
+                    LOGGER.warn("Client disconnected unexpectedly");
+                    return;
+                }
+                totalBytesRead += bytesRead;
+                fullRequestBytes.write(buffer, 0, bytesRead);
 
-                httpRequestBuilder.append(new String(buffer, 0, bytesRead, StandardCharsets.UTF_8));
+                String chunk = new String(buffer, 0, bytesRead, StandardCharsets.UTF_8);
+                headerBuilder.append(chunk);
 
                 // Check for end of headers
-                if (httpRequestBuilder.toString().contains("\r\n\r\n")) {
+                if (headerBuilder.toString().contains("\r\n\r\n")) {
                     headersComplete = true;
+
+                    // Parse Content-Length from headers
+                    String headersSection = headerBuilder.toString();
+                    String[] headerLines = headersSection.split("\n");
+                    for (String headerLine : headerLines) {
+                        if (headerLine.toLowerCase().startsWith("content-length:")) {
+                            try {
+                                contentLength = Integer.parseInt(headerLine.split(":", 2)[1].trim());
+                            } catch (Exception e) {
+                                LOGGER.warn("Failed to parse Content-Length: {}", headerLine);
+                            }
+                        } else if (headerLine.toLowerCase().startsWith("transfer-encoding:") &&
+                                  headerLine.toLowerCase().contains("chunked")) {
+                            isChunked = true;
+                        }
+                    }
+                }
+                // Prevent reading too much header data
+                if (totalBytesRead > 8192) {
+                    LOGGER.error("HTTP headers too large (>8KB)");
+                    return;
                 }
             }
 
-            String fullRequest = httpRequestBuilder.toString();
+            // Read the body if there is content to read
+            if (contentLength > 0 || isChunked) {
+                if (contentLength > 0) {
+                    // Read exact content length
+                    int headersEndIndex = headerBuilder.toString().indexOf("\r\n\r\n");
+                    int bodyBytesRead = totalBytesRead - (headersEndIndex + 4);
+
+                    while (bodyBytesRead < contentLength) {
+                        int bytesRead = clientIn.read(buffer);
+                        if (bytesRead == -1) {
+                            LOGGER.warn("Client disconnected while reading body");
+                            return;
+                        }
+                        fullRequestBytes.write(buffer, 0, bytesRead);
+                        totalBytesRead += bytesRead;
+                        bodyBytesRead += bytesRead;
+
+                        if (totalBytesRead > 8192 + contentLength) {
+                            LOGGER.error("HTTP request too large (>8KB + body)");
+                            return;
+                        }
+                    }
+                } else if (isChunked) {
+                    // For chunked encoding, read until 0-length chunk
+                    // Simplified chunked reading - read until we see 0\r\n\r\n
+                    boolean chunkEndFound = false;
+                    while (!chunkEndFound) {
+                        int bytesRead = clientIn.read(buffer);
+                        if (bytesRead == -1) break;
+                        fullRequestBytes.write(buffer, 0, bytesRead);
+                        totalBytesRead += bytesRead;
+
+                        String chunkData = new String(buffer, 0, bytesRead, StandardCharsets.UTF_8);
+                        if (chunkData.contains("0\r\n\r\n")) {
+                            chunkEndFound = true;
+                        }
+
+                        if (totalBytesRead > 16384) { // Larger limit for chunked
+                            LOGGER.error("Chunked HTTP request too large (>16KB)");
+                            return;
+                        }
+                    }
+                }
+            }
+
+            String fullRequest = fullRequestBytes.toString(StandardCharsets.UTF_8.name());
+
             if (fullRequest.isEmpty()) {
                 LOGGER.warn("Empty HTTP request received");
                 return;
             }
 
-            String requestLine = fullRequest.split("\n")[0].trim();
-            LOGGER.debug("Full request: {}", fullRequest);
+            LOGGER.debug("Complete HTTP request received, total bytes: {}", totalBytesRead);
+
+            // Split headers and body
+            String[] requestParts = fullRequest.split("\r\n\r\n", 2);
+            String headersSection = requestParts[0];
+            String body = requestParts.length > 1 ? requestParts[1] : "";
+
+            String[] headerLines = headersSection.split("\n");
+            String requestLine = headerLines[0].trim();
+
+            LOGGER.debug("Full request headers: {}", headersSection);
+            LOGGER.debug("Request body: [{}]", body);
             LOGGER.debug("Request line: [{}]", requestLine);
 
             // Simple HTTP request parsing - handle both GET and POST
@@ -103,8 +213,10 @@ public class DispatchProxy implements Runnable {
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(targetUri);
             // Reconstruct request headers (skip restricted headers)
-            for (String line : fullRequest.split("\n")) {
-                if (line.contains(": ")) {
+            // Skip first line (request line) and only process header lines
+            for (int i = 1; i < headerLines.length; i++) {
+                String line = headerLines[i].trim();
+                if (!line.isEmpty() && line.contains(": ")) {
                     String[] parts = line.split(": ", 2);
                     String headerName = parts[0].trim();
                     String headerValue = parts[1].trim();
@@ -123,9 +235,7 @@ public class DispatchProxy implements Runnable {
             if (isGetRequest) {
                 request = requestBuilder.GET().build();
             } else if (isPostRequest) {
-                // Extract body from POST request
-                String[] requestParts = fullRequest.split("\r\n\r\n", 2);
-                String body = requestParts.length > 1 ? requestParts[1] : "";
+                // Use the already extracted body from POST request
                 request = requestBuilder.POST(HttpRequest.BodyPublishers.ofString(body)).build();
             } else {
                 LOGGER.error("Unknown HTTP method for request: {}", requestLine);
@@ -144,7 +254,8 @@ public class DispatchProxy implements Runnable {
             }
 
             // Write response back to client
-            String statusLine = String.format("HTTP/1.1 %d %s\r\n", response.statusCode(), response.statusCode());
+            String statusText = getStatusText(response.statusCode());
+            String statusLine = String.format("HTTP/1.1 %d %s\r\n", response.statusCode(), statusText);
             clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
             response.headers().map().forEach((name, values) -> {
                 try {
