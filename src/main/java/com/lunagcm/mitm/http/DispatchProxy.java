@@ -17,15 +17,42 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyManagementException;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 public class DispatchProxy implements Runnable {
     private static final Logger LOGGER = LoggerFactory.getLogger(DispatchProxy.class);
     private ServerSocket serverSocket;
-    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final HttpClient httpClient;
+
+    public DispatchProxy() {
+        try {
+            // Create a trust-all SSL context for MITM purposes
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(null, new TrustManager[]{
+                new X509TrustManager() {
+                    public X509Certificate[] getAcceptedIssuers() { return null; }
+                    public void checkClientTrusted(X509Certificate[] certs, String authType) { }
+                    public void checkServerTrusted(X509Certificate[] certs, String authType) { }
+                }
+            }, new SecureRandom());
+
+            this.httpClient = HttpClient.newBuilder()
+                .sslContext(sslContext)
+                .build();
+        } catch (NoSuchAlgorithmException | KeyManagementException e) {
+            throw new RuntimeException("Failed to initialize HTTPS HttpClient", e);
+        }
+    }
 
     // HTTP status text mapping
     private static final Map<Integer, String> STATUS_TEXTS = new HashMap<>();
@@ -228,7 +255,9 @@ public class DispatchProxy implements Runnable {
                 return;
             }
 
-            URI targetUri = URI.create(String.format("http://%s:%d%s", ProxyConfig.TARGET_DISPATCH_HOST, ProxyConfig.TARGET_DISPATCH_PORT, path));
+            // Build target URI with HTTP/HTTPS based on configuration
+            String protocol = ProxyConfig.TARGET_DISPATCH_HTTPS ? "https" : "http";
+            URI targetUri = URI.create(String.format("%s://%s:%d%s", protocol, ProxyConfig.TARGET_DISPATCH_HOST, ProxyConfig.TARGET_DISPATCH_PORT, path));
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(targetUri);
             // Reconstruct request headers (skip restricted headers)
@@ -324,10 +353,16 @@ public class DispatchProxy implements Runnable {
                         String statusLine = String.format("HTTP/1.1 %d %s\r\n", response.statusCode(), statusText);
                         clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
 
-                        // Copy original headers, but update content-length
+                        // Copy original headers, but update content-length and remove content-encoding
                         response.headers().map().forEach((name, values) -> {
                             try {
                                 for (String value : values) {
+                                    String lowerName = name.toLowerCase();
+                                    // Skip content-encoding header since we're not compressing the response
+                                    if ("content-encoding".equalsIgnoreCase(name)) {
+                                        LOGGER.debug("Removing Content-Encoding header: {}", value);
+                                        continue;
+                                    }
                                     if ("content-length".equalsIgnoreCase(name)) {
                                         // Update content-length to match modified response
                                         clientOut.write(String.format("%s: %d\r\n", name, modifiedResponse.length).getBytes(StandardCharsets.UTF_8));

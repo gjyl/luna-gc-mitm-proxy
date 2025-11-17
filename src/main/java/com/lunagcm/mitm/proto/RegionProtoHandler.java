@@ -11,9 +11,12 @@ import emu.grasscutter.net.proto.RegionSimpleInfoOuterClass.RegionSimpleInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -148,13 +151,47 @@ public class RegionProtoHandler {
      */
     public static byte[] processRegionListResponse(byte[] originalResponse) {
         try {
-            // Log original response for debugging
-            String originalResponseStr = new String(originalResponse, StandardCharsets.UTF_8);
-            LOGGER.info("Processing query_region_list response ({} bytes): {}", originalResponse.length, originalResponseStr);
+            // Log original response for debugging (show first 100 bytes as hex)
+            String hexPreview = bytesToHex(originalResponse, Math.min(100, originalResponse.length));
+            LOGGER.info("Processing query_region_list response ({} bytes): {}", originalResponse.length, hexPreview);
 
-            // Decode Base64 response
-            String base64Response = originalResponseStr;
-            byte[] protobufBytes = com.lunagcm.mitm.utils.Base64.decode(base64Response);
+            // Try to determine response format and decode appropriately
+            byte[] protobufBytes = null;
+
+            // Check if response is gzip compressed (magic bytes: 1f 8b)
+            if (originalResponse.length >= 2 &&
+                (originalResponse[0] & 0xff) == 0x1f &&
+                (originalResponse[1] & 0xff) == 0x8b) {
+                LOGGER.info("Response appears to be gzip compressed, decompressing...");
+                try {
+                    protobufBytes = decompressGzip(originalResponse);
+                    if (protobufBytes == null) {
+                        LOGGER.error("Gzip decompression returned null data");
+                        return originalResponse;
+                    }
+                    LOGGER.info("Successfully decompressed gzip data from {} to {} bytes", originalResponse.length, protobufBytes.length);
+                } catch (Exception e) {
+                    LOGGER.error("Failed to decompress gzip data", e);
+                    return originalResponse;
+                }
+            } else {
+                // Try to treat the response as Base64 string
+                try {
+                    String originalResponseStr = new String(originalResponse, StandardCharsets.UTF_8).trim();
+                    if (isValidBase64(originalResponseStr)) {
+                        LOGGER.debug("Response appears to be Base64 encoded string");
+                        protobufBytes = com.lunagcm.mitm.utils.Base64.decode(originalResponseStr);
+                    }
+                } catch (Exception e) {
+                    LOGGER.debug("Failed to decode as Base64 string: {}", e.getMessage());
+                }
+
+                // If Base64 decoding failed, try to treat the response as raw protobuf
+                if (protobufBytes == null) {
+                    LOGGER.debug("Treating response as raw protobuf data");
+                    protobufBytes = originalResponse;
+                }
+            }
 
             // Parse QueryRegionListHttpRsp
             QueryRegionListHttpRsp originalList = QueryRegionListHttpRsp.parseFrom(protobufBytes);
@@ -196,11 +233,13 @@ public class RegionProtoHandler {
                         .addAllRegionList(modifiedRegions)
                         .build();
 
-                // Encode back to Base64
+                // Return in the same format as the original response
                 byte[] modifiedProtobufBytes = modifiedList.toByteArray();
-                String modifiedBase64 = com.lunagcm.mitm.utils.Base64.encode(modifiedProtobufBytes);
 
-                LOGGER.info("Successfully modified query_region_list response");
+                // Re-encode as Base64 since client expects Base64 encoded data
+                String modifiedBase64 = com.lunagcm.mitm.utils.Base64.encode(modifiedProtobufBytes);
+                LOGGER.info("Successfully modified query_region_list response (Base64 encoded): {} -> {} bytes",
+                           modifiedProtobufBytes.length, modifiedBase64.length());
                 return modifiedBase64.getBytes(StandardCharsets.UTF_8);
             } else {
                 LOGGER.info("No modifications needed for query_region_list response");
@@ -210,6 +249,97 @@ public class RegionProtoHandler {
         } catch (Exception e) {
             LOGGER.error("Failed to process query_region_list response", e);
             return originalResponse; // Return original on error
+        }
+    }
+
+    /**
+     * Check if a string is valid Base64
+     */
+    private static boolean isValidBase64(String str) {
+        if (str == null || str.isEmpty()) {
+            return false;
+        }
+
+        // Remove any whitespace and check if it contains only Base64 characters
+        String cleanStr = str.replaceAll("\\s", "");
+
+        // Basic validation: length must be multiple of 4
+        if (cleanStr.length() % 4 != 0) {
+            return false;
+        }
+
+        // Check if it contains only Base64 valid characters
+        return cleanStr.matches("^[A-Za-z0-9+/]*={0,2}$");
+    }
+
+    /**
+     * Convert bytes to hex string for debugging
+     */
+    private static String bytesToHex(byte[] bytes, int maxLen) {
+        StringBuilder sb = new StringBuilder();
+        int len = Math.min(bytes.length, maxLen);
+        for (int i = 0; i < len; i++) {
+            sb.append(String.format("%02x ", bytes[i] & 0xFF));
+        }
+        if (bytes.length > maxLen) {
+            sb.append("...");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Decompress gzip compressed data
+     * @param compressedData gzip compressed byte array
+     * @return decompressed byte array
+     * @throws IOException if decompression fails
+     */
+    private static byte[] decompressGzip(byte[] compressedData) throws IOException {
+        LOGGER.debug("Starting gzip decompression for {} bytes", compressedData.length);
+
+        try (ByteArrayInputStream bis = new ByteArrayInputStream(compressedData);
+             GZIPInputStream gis = new GZIPInputStream(bis);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+
+            byte[] buffer = new byte[8192];
+            int len;
+            int totalRead = 0;
+
+            while ((len = gis.read(buffer)) != -1) {
+                bos.write(buffer, 0, len);
+                totalRead += len;
+                LOGGER.debug("Read {} bytes from gzip stream", len);
+            }
+
+            byte[] result = bos.toByteArray();
+            LOGGER.info("Successfully decompressed {} bytes to {} bytes (total read: {})",
+                       compressedData.length, result.length, totalRead);
+
+            // Validate the result - check if it's Base64 encoded or raw protobuf
+            String resultStr = new String(result, StandardCharsets.UTF_8).trim();
+            LOGGER.debug("Decompressed data preview (first 100 chars): {}",
+                       resultStr.length() > 100 ? resultStr.substring(0, 100) : resultStr);
+
+            // Check if the decompressed data is Base64 encoded
+            if (isValidBase64(resultStr)) {
+                LOGGER.info("Decompressed data is Base64 encoded, decoding...");
+                try {
+                    result = com.lunagcm.mitm.utils.Base64.decode(resultStr);
+                    LOGGER.info("Successfully decoded Base64 data from {} to {} bytes", resultStr.length(), result.length);
+                } catch (Exception e) {
+                    LOGGER.error("Failed to decode Base64 data from decompressed content", e);
+                    throw new IOException("Failed to decode Base64 data from decompressed content", e);
+                }
+            } else {
+                LOGGER.info("Decompressed data appears to be raw protobuf");
+            }
+
+            return result;
+        } catch (IOException e) {
+            LOGGER.error("IO exception during gzip decompression", e);
+            throw e;
+        } catch (Exception e) {
+            LOGGER.error("Unexpected exception during gzip decompression", e);
+            throw new IOException("Failed to decompress gzip data", e);
         }
     }
 }
