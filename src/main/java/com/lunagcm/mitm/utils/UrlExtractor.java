@@ -27,21 +27,40 @@ public class UrlExtractor {
         }
 
         try {
-            URI uri = new URI(url);
-            String query = uri.getQuery();
-            if (query == null) {
+            // 首先手动解析 original_host 参数，避免标准URI解析的问题
+            String[] parts = url.split("\\?", 2);
+            if (parts.length < 2) {
                 return null;
             }
 
-            // 解析查询参数
-            Map<String, String> params = parseQueryParams(query);
-            String originalHost = params.get(ProxyConfig.ORIGINAL_HOST_PARAM_NAME);
+            String query = parts[1];
+            String[] queryParams = query.split("&");
 
-            if (originalHost != null && !originalHost.trim().isEmpty()) {
-                LOGGER.debug("Extracted original_host: '{}' from URL: {}", originalHost, url);
-                return originalHost.trim();
+            for (String param : queryParams) {
+                String[] keyValue = param.split("=", 2);
+                if (keyValue.length == 2 && ProxyConfig.ORIGINAL_HOST_PARAM_NAME.equals(keyValue[0])) {
+                    String hostValue = keyValue[1];
+
+                    // 尝试解码
+                    try {
+                        hostValue = java.net.URLDecoder.decode(hostValue, "UTF-8");
+                    } catch (Exception e) {
+                        // 解码失败则使用原始值
+                    }
+
+                    // 关键修复：如果主机值包含 ? 字符，只取主机名部分
+                    if (hostValue.contains("?")) {
+                        hostValue = hostValue.split("\\?", 2)[0];
+                    }
+
+                    hostValue = hostValue.trim();
+                    if (!hostValue.isEmpty()) {
+                        LOGGER.debug("Extracted original_host: '{}' from URL: {}", hostValue, url);
+                        return hostValue;
+                    }
+                }
             }
-        } catch (URISyntaxException e) {
+        } catch (Exception e) {
             LOGGER.warn("Failed to parse URL for original_host extraction: {}", url, e);
         }
 
@@ -66,6 +85,10 @@ public class UrlExtractor {
             fullUrl = originalPath + "?" + queryString;
         }
 
+        // 调试：记录原始输入
+        LOGGER.debug("URL extraction - originalPath: '{}', queryString: '{}', fullUrl: '{}'",
+                     originalPath, queryString, fullUrl);
+
         String originalHost = extractOriginalHost(fullUrl);
 
         if (originalHost != null) {
@@ -74,8 +97,11 @@ public class UrlExtractor {
                 String protocol = "https"; // 官方服务器通常使用HTTPS
 
                 // 处理查询字符串中的特殊情况：original_host参数可能包含多余的 ? 符号
+                LOGGER.debug("Before cleaning query: '{}'", queryString);
                 String cleanedQuery = cleanQueryString(queryString);
+                LOGGER.debug("After cleaning query: '{}'", cleanedQuery);
                 String newQuery = removeOriginalHostParam(cleanedQuery);
+                LOGGER.debug("After removing original_host: '{}'", newQuery);
 
                 String targetUrl;
                 if (newQuery != null && !newQuery.isEmpty()) {
@@ -266,23 +292,35 @@ public class UrlExtractor {
         int originalHostIndex = query.indexOf(ProxyConfig.ORIGINAL_HOST_PARAM_NAME + "=");
         if (originalHostIndex >= 0) {
             int hostValueStart = originalHostIndex + ProxyConfig.ORIGINAL_HOST_PARAM_NAME.length() + 1;
-            int nextParamIndex = query.indexOf('&', hostValueStart);
-            int questionMarkIndex = query.indexOf('?', hostValueStart);
 
-            if (questionMarkIndex >= 0 && (nextParamIndex == -1 || questionMarkIndex < nextParamIndex)) {
-                // 找到了非法的 ? 符号，需要修正
-                String beforeQuestion = query.substring(0, questionMarkIndex);
-                String afterQuestion = questionMarkIndex + 1 < query.length() ?
+            // 查找 original_host 参数值的结束位置
+            // original_host 的值应该只包含主机名，不应该包含 ? 或 &
+            int questionMarkIndex = query.indexOf('?', hostValueStart);
+            int ampersandIndex = query.indexOf('&', hostValueStart);
+
+            // 找到第一个结束符号
+            int valueEndIndex = -1;
+            if (questionMarkIndex >= 0 && (ampersandIndex == -1 || questionMarkIndex < ampersandIndex)) {
+                valueEndIndex = questionMarkIndex;
+            } else if (ampersandIndex >= 0) {
+                valueEndIndex = ampersandIndex;
+            }
+
+            // 如果在 original_host 值中找到了 ? 符号，说明格式错误
+            if (questionMarkIndex >= 0 && (valueEndIndex == questionMarkIndex || (ampersandIndex > 0 && questionMarkIndex < ampersandIndex))) {
+                // 修正格式：将错误的 ? 替换为 &
+                String beforeError = query.substring(0, questionMarkIndex);
+                String afterError = questionMarkIndex + 1 < query.length() ?
                     query.substring(questionMarkIndex + 1) : "";
 
-                // 将 ? 替换为 & 来连接剩余的参数
-                if (!afterQuestion.isEmpty()) {
-                    query = beforeQuestion + "&" + afterQuestion;
+                // 重建查询字符串
+                if (!afterError.isEmpty()) {
+                    query = beforeError + "&" + afterError;
                 } else {
-                    query = beforeQuestion;
+                    query = beforeError;
                 }
 
-                LOGGER.debug("Cleaned query string, removed illegal ? separator: {}", query);
+                LOGGER.debug("Fixed malformed query string: {}", query);
             }
         }
 

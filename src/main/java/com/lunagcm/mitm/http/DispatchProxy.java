@@ -57,8 +57,12 @@ public class DispatchProxy implements Runnable {
                 }
             }, new SecureRandom());
 
+            // Disable hostname verification for HTTPS connections
+            javax.net.ssl.HttpsURLConnection.setDefaultHostnameVerifier((hostname, session) -> true);
+
             this.httpClient = HttpClient.newBuilder()
                 .sslContext(sslContext)
+                .connectTimeout(java.time.Duration.ofSeconds(30))
                 .build();
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
             throw new RuntimeException("Failed to initialize HTTPS HttpClient", e);

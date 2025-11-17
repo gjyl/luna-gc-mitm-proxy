@@ -32,6 +32,7 @@
 
     <!-- 代理应用的日志级别 -->
     <logger name="com.lunagcm.mitm" level="INFO"/>
+    <logger name="com.lunagcm.mitm.utils" level="DEBUG"/>
     <logger name="com.lunagcm.mitm.kcp.KcpGameProxy" level="INFO"/>
 
     <!-- 数据包处理详细信息设为 DEBUG -->
