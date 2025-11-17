@@ -4,6 +4,7 @@ import com.lunagcm.mitm.config.ProxyConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
 import com.lunagcm.mitm.proto.RegionProtoHandler;
 import com.lunagcm.mitm.kcp.KcpGameProxy;
+import com.lunagcm.mitm.utils.UrlExtractor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -249,25 +250,41 @@ public class DispatchProxy implements Runnable {
             LOGGER.debug("POST pattern matches: {}", postMatcher.matches());
 
             String path;
+            String queryString = null;
             boolean isGetRequest = false;
             boolean isPostRequest = false;
 
             if (getMatcher.matches()) {
-                path = getMatcher.group(1);
+                String fullPath = getMatcher.group(1);
+                // 分离路径和查询字符串
+                int queryIndex = fullPath.indexOf('?');
+                if (queryIndex > 0) {
+                    path = fullPath.substring(0, queryIndex);
+                    queryString = fullPath.substring(queryIndex + 1);
+                } else {
+                    path = fullPath;
+                }
                 isGetRequest = true;
-                LOGGER.debug("Parsed GET path: {}", path);
+                LOGGER.debug("Parsed GET path: {}, query: {}", path, queryString);
             } else if (postMatcher.matches()) {
-                path = postMatcher.group(1);
+                String fullPath = postMatcher.group(1);
+                // 分离路径和查询字符串
+                int queryIndex = fullPath.indexOf('?');
+                if (queryIndex > 0) {
+                    path = fullPath.substring(0, queryIndex);
+                    queryString = fullPath.substring(queryIndex + 1);
+                } else {
+                    path = fullPath;
+                }
                 isPostRequest = true;
-                LOGGER.debug("Parsed POST path: {}", path);
+                LOGGER.debug("Parsed POST path: {}, query: {}", path, queryString);
             } else {
                 LOGGER.warn("Unhandled HTTP request: [{}]", requestLine);
                 return;
             }
 
-            // Build target URI with HTTP/HTTPS based on configuration
-            String protocol = ProxyConfig.TARGET_DISPATCH_HTTPS ? "https" : "http";
-            URI targetUri = URI.create(String.format("%s://%s:%d%s", protocol, ProxyConfig.TARGET_DISPATCH_HOST, ProxyConfig.TARGET_DISPATCH_PORT, path));
+            // 构建目标URI，支持原始主机转发
+            URI targetUri = UrlExtractor.buildTargetUri(path, queryString);
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(targetUri);
             // Reconstruct request headers (skip restricted headers)
@@ -301,6 +318,28 @@ public class DispatchProxy implements Runnable {
             LOGGER.debug("Forwarding HTTP request: {} -> {}", clientSocket.getInetAddress(), targetUri);
 
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+
+            // 检查是否为需要隔离的监控路径
+            if (ProxyConfig.ENABLE_MONITORING_PATH_ISOLATION && isIsolatedMonitoringPath(path)) {
+                LOGGER.info("Isolated monitoring request blocked: {} from {}", path, clientSocket.getInetAddress());
+
+                // 返回模拟的成功响应，避免客户端重试
+                String mockResponse = createMockMonitoringResponse(path);
+                if (mockResponse != null) {
+                    // Write mock response back to client
+                    String statusLine = "HTTP/1.1 200 OK\r\n";
+                    clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("Content-Type: application/json\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write(String.format("Content-Length: %d\r\n", mockResponse.getBytes(StandardCharsets.UTF_8).length).getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("Connection: close\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write(mockResponse.getBytes(StandardCharsets.UTF_8));
+                    clientOut.flush();
+
+                    LOGGER.debug("Sent mock response for isolated path: {}", path);
+                }
+                return;
+            }
 
             // Handle special responses
             LOGGER.debug("Processing response for path: {}", path);
@@ -362,8 +401,8 @@ public class DispatchProxy implements Runnable {
                 LOGGER.info("Intercepted /query_region_list response from: {}", targetUri);
 
                 try {
-                    // Process the response to modify dispatch URLs
-                    byte[] modifiedResponse = RegionProtoHandler.processRegionListResponse(response.body());
+                    // Process the response to modify dispatch URLs, with original URL for host extraction
+                    byte[] modifiedResponse = RegionProtoHandler.processRegionListResponse(response.body(), targetUri.toString());
 
                     if (modifiedResponse != null) {
                         LOGGER.info("Successfully modified /query_region_list response to point to MITM proxy");
@@ -472,5 +511,61 @@ public class DispatchProxy implements Runnable {
      */
     public void setKcpGameProxy(KcpGameProxy kcpGameProxy) {
         this.kcpGameProxy = kcpGameProxy;
+    }
+
+    /**
+     * 检查路径是否为需要隔离的监控路径
+     * @param path 请求路径
+     * @return 是否为隔离路径
+     */
+    private boolean isIsolatedMonitoringPath(String path) {
+        if (path == null) return false;
+
+        // 转换为小写进行匹配，提高匹配准确性
+        String normalizedPath = path.toLowerCase();
+
+        for (String isolatedPath : ProxyConfig.ISOLATED_PATHS) {
+            if (normalizedPath.startsWith(isolatedPath.toLowerCase())) {
+                LOGGER.debug("Path '{}' matches isolated pattern '{}'", path, isolatedPath);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 为隔离的监控路径创建模拟响应
+     * @param path 请求路径
+     * @return 模拟的响应内容
+     */
+    private String createMockMonitoringResponse(String path) {
+        if (path == null) return null;
+
+        try {
+            // 根据不同的路径返回不同的模拟响应
+            if (path.contains("/log")) {
+                // 日志上传的模拟响应
+                return "{\"code\":0,\"message\":\"OK\",\"data\":{\"log_id\":\"" +
+                       java.util.UUID.randomUUID().toString() + "\"}}";
+            } else if (path.contains("/crash") || path.contains("/dataUpload")) {
+                // 崩溃数据上传的模拟响应
+                return "{\"code\":0,\"message\":\"OK\",\"data\":{\"upload_id\":\"" +
+                       java.util.UUID.randomUUID().toString() + "\"}}";
+            } else if (path.contains("/telemetry") || path.contains("/analytics")) {
+                // 遥测/分析数据的模拟响应
+                return "{\"code\":0,\"message\":\"OK\",\"data\":{\"processed\":true}}";
+            } else if (path.contains("/metrics")) {
+                // 指标数据的模拟响应
+                return "{\"code\":0,\"message\":\"OK\",\"data\":{\"received\":true}}";
+            } else {
+                // 默认的通用模拟响应
+                return "{\"code\":0,\"message\":\"OK\"}";
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to create mock response for path: {}", path, e);
+            // 降级到最基本的响应
+            return "{\"code\":0,\"message\":\"OK\"}";
+        }
     }
 }

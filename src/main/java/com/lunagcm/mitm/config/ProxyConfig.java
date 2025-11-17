@@ -24,6 +24,21 @@ public class ProxyConfig {
     public static final boolean ENABLE_CLIENT_REGION_MAPPING = true; // 启用客户端区域映射
     public static final long REGION_MAPPING_EXPIRE_TIME = 10 * 60 * 1000; // 区域映射过期时间（毫秒）
 
+    // 原始主机转发配置
+    public static final boolean ENABLE_ORIGINAL_HOST_FORWARDING = true; // 启用原始主机转发
+    public static final String ORIGINAL_HOST_PARAM_NAME = "original_host"; // 原始主机参数名
+
+    // 监控路径隔离配置
+    public static final boolean ENABLE_MONITORING_PATH_ISOLATION = true; // 启用监控路径隔离
+    public static final String[] ISOLATED_PATHS = {
+        "/log",              // 日志上传路径
+        "/crash/dataUpload", // 崩溃数据上传路径
+        "/dataUpload",       // 通用数据上传路径
+        "/telemetry",        // 遥测数据路径
+        "/analytics",        // 分析数据路径
+        "/metrics"           // 指标数据路径
+    };
+
     // 密钥文件路径 (相对于 resources 目录)
     public static final String KEY_PATH_DISPATCH_KEY = "/keys/dispatchKey.bin";
     public static final String KEY_PATH_DISPATCH_SEED = "/keys/dispatchSeed.bin";

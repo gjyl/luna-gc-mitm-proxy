@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.lunagcm.mitm.config.ProxyConfig;
 import com.lunagcm.mitm.config.DynamicServerConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
+import com.lunagcm.mitm.utils.UrlExtractor;
 import emu.grasscutter.net.proto.QueryCurrRegionHttpRspOuterClass.QueryCurrRegionHttpRsp;
 import emu.grasscutter.net.proto.QueryRegionListHttpRspOuterClass.QueryRegionListHttpRsp;
 import emu.grasscutter.net.proto.RegionInfoOuterClass.RegionInfo;
@@ -206,6 +207,16 @@ public class RegionProtoHandler {
      * @return Modified response body bytes (Base64 encoded), or null if processing fails
      */
     public static byte[] processRegionListResponse(byte[] originalResponse) {
+        return processRegionListResponse(originalResponse, null);
+    }
+
+    /**
+     * Processes query_region_list response to modify dispatch URLs to point to MITM proxy
+     * @param originalResponse Original response body bytes (Base64 encoded QueryRegionListHttpRsp)
+     * @param originalRequestUrl The original request URL to extract original_host from
+     * @return Modified response body bytes (Base64 encoded), or null if processing fails
+     */
+    public static byte[] processRegionListResponse(byte[] originalResponse, String originalRequestUrl) {
         try {
             // Log original response for debugging (show first 100 bytes as hex)
             String hexPreview = bytesToHex(originalResponse, Math.min(100, originalResponse.length));
@@ -252,6 +263,13 @@ public class RegionProtoHandler {
             // Parse QueryRegionListHttpRsp
             QueryRegionListHttpRsp originalList = QueryRegionListHttpRsp.parseFrom(protobufBytes);
 
+            // 提取原始主机信息
+            String originalHost = null;
+            if (ProxyConfig.ENABLE_ORIGINAL_HOST_FORWARDING && originalRequestUrl != null) {
+                originalHost = UrlExtractor.extractOriginalHost(originalRequestUrl);
+                LOGGER.debug("Extracted original_host from request URL: {}", originalHost);
+            }
+
             // Create modified region list
             java.util.List<RegionSimpleInfo> modifiedRegions = new java.util.ArrayList<>();
             boolean modified = false;
@@ -263,6 +281,12 @@ public class RegionProtoHandler {
                 String regionName = region.getName();
                 String mitmDispatchUrl = String.format("http://127.0.0.1:%d/query_cur_region/%s",
                                                         ProxyConfig.PROXY_DISPATCH_PORT, regionName);
+
+                // 如果启用了原始主机转发且有原始主机信息，添加original_host参数
+                if (ProxyConfig.ENABLE_ORIGINAL_HOST_FORWARDING && originalHost != null && !originalHost.isEmpty()) {
+                    mitmDispatchUrl = UrlExtractor.addOriginalHostToUrl(mitmDispatchUrl, originalHost);
+                    LOGGER.debug("Added original_host to MITM dispatch URL: {}", mitmDispatchUrl);
+                }
 
                 RegionSimpleInfo modifiedRegion;
                 if (!originalDispatchUrl.equals(mitmDispatchUrl)) {
