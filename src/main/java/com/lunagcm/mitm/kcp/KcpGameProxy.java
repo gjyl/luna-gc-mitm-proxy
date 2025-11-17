@@ -1,6 +1,7 @@
 package com.lunagcm.mitm.kcp;
 
 import com.lunagcm.mitm.config.ProxyConfig;
+import com.lunagcm.mitm.config.DynamicServerConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -24,7 +25,70 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
     // Maps server's conv_id to KcpSessionData for reverse lookup
     private final ConcurrentHashMap<Long, KcpSessionData> serverSessions = new ConcurrentHashMap<>();
 
+    // Maps client address to region name for KCP connections
+    private final ConcurrentHashMap<String, String> clientRegionMap = new ConcurrentHashMap<>();
+
+    // Dynamic server configuration manager
+    private final DynamicServerConfig dynamicConfig = DynamicServerConfig.getInstance();
+
     private final KcpPacketHandler packetHandler = new KcpPacketHandler();
+
+    /**
+     * 获取目标游戏服务器地址
+     * @param clientAddress 客户端地址
+     * @return 服务器信息对象
+     */
+    private DynamicServerConfig.ServerInfo getTargetGameServer(String clientAddress) {
+        // 尝试从客户端区域映射中获取区域名称
+        String regionName = clientRegionMap.get(clientAddress);
+
+        if (regionName != null) {
+            DynamicServerConfig.ServerInfo dynamicServerInfo = dynamicConfig.getServerConfig(regionName);
+            if (dynamicServerInfo != null) {
+                LOGGER.info("Using dynamic server config for client {} (region '{}'): {}:{}",
+                           clientAddress, regionName, dynamicServerInfo.host, dynamicServerInfo.port);
+                return dynamicServerInfo;
+            } else {
+                LOGGER.warn("No dynamic config found for region '{}' for client {}, using default", regionName, clientAddress);
+            }
+        } else {
+            LOGGER.debug("No region mapping found for client {}, trying available configs", clientAddress);
+
+            // 如果没有区域映射，尝试使用任何可用的动态配置
+            var allConfigs = dynamicConfig.getAllServerConfigs();
+            if (!allConfigs.isEmpty()) {
+                // 使用第一个可用的配置
+                var firstConfig = allConfigs.values().iterator().next();
+                LOGGER.info("Using first available dynamic server config for client {}: {}:{}",
+                           clientAddress, firstConfig.host, firstConfig.port);
+                return firstConfig;
+            }
+        }
+
+        // 回退到默认配置
+        LOGGER.info("Using default server config for client {}: {}:{}",
+                   clientAddress, ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT);
+        return new DynamicServerConfig.ServerInfo(
+                ProxyConfig.TARGET_GAME_HOST,
+                ProxyConfig.TARGET_GAME_PORT,
+                "default");
+    }
+
+    /**
+     * 注册客户端的区域映射
+     * @param clientAddress 客户端地址
+     * @param regionName 区域名称
+     */
+    public void registerClientRegion(String clientAddress, String regionName) {
+        if (clientAddress != null && regionName != null && !regionName.isEmpty()) {
+            String oldRegion = clientRegionMap.put(clientAddress, regionName);
+            if (oldRegion == null) {
+                LOGGER.info("Registered region '{}' for client {}", regionName, clientAddress);
+            } else if (!oldRegion.equals(regionName)) {
+                LOGGER.info("Updated region mapping for client {}: {} -> {}", clientAddress, oldRegion, regionName);
+            }
+        }
+    }
 
     public KcpGameProxy() {
         ChannelConfig channelConfig = new ChannelConfig();
@@ -45,7 +109,11 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
 
     @Override
     public void onConnected(Ukcp clientKcp) {
-        LOGGER.info("[Proxy] Client {} connected (convId: {})", clientKcp.user().getRemoteAddress().toString(), clientKcp.getConv());
+        String clientAddress = clientKcp.user().getRemoteAddress().toString();
+        LOGGER.info("[Proxy] Client {} connected (convId: {})", clientAddress, clientKcp.getConv());
+
+        // Get target game server dynamically
+        DynamicServerConfig.ServerInfo targetServer = getTargetGameServer(clientAddress);
 
         // Create a placeholder session data immediately to handle early client packets
         KcpSessionData sessionData = new KcpSessionData(clientKcp.getConv(), clientKcp, null);
@@ -66,7 +134,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
             @Override
             public void onConnected(Ukcp serverKcp) {
                 LOGGER.info("[Proxy] Connected to target server {}:{} (convId: {}) for client {}",
-                        ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT, serverKcp.getConv(), clientKcp.user().getRemoteAddress().toString());
+                        targetServer.host, targetServer.port, serverKcp.getConv(), clientAddress);
 
                 // Update the session data with the server connection
                 sessionData.setServerUkcp(serverKcp);
@@ -127,7 +195,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
             @Override
             public void handleClose(Ukcp serverKcp) {
                 LOGGER.warn("[Proxy] Connection to target server {}:{} (convId: {}) closed for client {}",
-                        ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT, serverKcp.getConv(), clientKcp.user().getRemoteAddress().toString());
+                        targetServer.host, targetServer.port, serverKcp.getConv(), clientAddress);
                 KcpSessionData sessionData = serverSessions.remove(serverKcp.getConv());
                 if (sessionData != null) {
                     clientSessions.remove(sessionData.clientConvId);
@@ -148,7 +216,7 @@ public class KcpGameProxy extends KcpServer implements KcpListener {
         serverClient.init(serverChannelConfig, serverListener);
 
         // Connect to the target server
-        serverClient.connect(new InetSocketAddress(ProxyConfig.TARGET_GAME_HOST, ProxyConfig.TARGET_GAME_PORT),
+        serverClient.connect(new InetSocketAddress(targetServer.host, targetServer.port),
                            serverChannelConfig);
     }
 

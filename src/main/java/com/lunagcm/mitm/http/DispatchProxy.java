@@ -3,6 +3,7 @@ package com.lunagcm.mitm.http;
 import com.lunagcm.mitm.config.ProxyConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
 import com.lunagcm.mitm.proto.RegionProtoHandler;
+import com.lunagcm.mitm.kcp.KcpGameProxy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,8 +35,17 @@ public class DispatchProxy implements Runnable {
     private ServerSocket serverSocket;
     private final HttpClient httpClient;
 
+    // Reference to KCP Game Proxy for region mapping
+    private KcpGameProxy kcpGameProxy;
+
     public DispatchProxy() {
+        this(null);
+    }
+
+    public DispatchProxy(KcpGameProxy kcpGameProxy) {
         try {
+            this.kcpGameProxy = kcpGameProxy;
+
             // Create a trust-all SSL context for MITM purposes
             SSLContext sslContext = SSLContext.getInstance("TLS");
             sslContext.init(null, new TrustManager[]{
@@ -298,6 +308,16 @@ public class DispatchProxy implements Runnable {
                 LOGGER.info("Intercepted /query_cur_region response from: {}", targetUri);
 
                 try {
+                    // Extract region name from path for mapping
+                    String regionName = extractRegionNameFromPath(path);
+
+                    // Register client-region mapping if KCP proxy is available
+                    if (kcpGameProxy != null && regionName != null) {
+                        String clientAddress = clientSocket.getInetAddress().toString();
+                        kcpGameProxy.registerClientRegion(clientAddress, regionName);
+                        LOGGER.info("Registered region '{}' mapping for HTTP client {}", regionName, clientAddress);
+                    }
+
                     // Process the response to modify gate server addresses
                     String modifiedResponse = RegionProtoHandler.processRegionResponse(response.body(), targetUri.toString());
 
@@ -412,12 +432,45 @@ public class DispatchProxy implements Runnable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             LOGGER.error("HTTP client handling interrupted: {}", e.getMessage());
-        } finally {
+              } finally {
             try {
                 clientSocket.close();
             } catch (IOException e) {
                 LOGGER.error("Error closing client socket: {}", e.getMessage());
             }
         }
+    }
+
+    /**
+     * Extract region name from query_cur_region path
+     * @param path The request path (e.g., "/query_cur_region/os_asia")
+     * @return The region name, or null if not found
+     */
+    private String extractRegionNameFromPath(String path) {
+        if (path == null || !path.startsWith("/query_cur_region")) {
+            return null;
+        }
+
+        // Remove the "/query_cur_region/" prefix to get region name
+        String regionName = path.substring("/query_cur_region/".length()).trim();
+
+        // Handle cases where path might end with query parameters
+        int queryIndex = regionName.indexOf('?');
+        if (queryIndex > 0) {
+            regionName = regionName.substring(0, queryIndex);
+        }
+
+        // Remove any trailing slashes
+        regionName = regionName.replaceAll("/+$", "");
+
+        return regionName.isEmpty() ? null : regionName;
+    }
+
+    /**
+     * Set the KCP game proxy for client-region mapping
+     * @param kcpGameProxy The KCP game proxy instance
+     */
+    public void setKcpGameProxy(KcpGameProxy kcpGameProxy) {
+        this.kcpGameProxy = kcpGameProxy;
     }
 }

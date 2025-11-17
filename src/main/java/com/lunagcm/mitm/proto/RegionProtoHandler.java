@@ -3,6 +3,7 @@ package com.lunagcm.mitm.proto;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.lunagcm.mitm.config.ProxyConfig;
+import com.lunagcm.mitm.config.DynamicServerConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
 import emu.grasscutter.net.proto.QueryCurrRegionHttpRspOuterClass.QueryCurrRegionHttpRsp;
 import emu.grasscutter.net.proto.QueryRegionListHttpRspOuterClass.QueryRegionListHttpRsp;
@@ -59,13 +60,65 @@ public class RegionProtoHandler {
     }
 
     /**
+     * Extracts region name from URL path
+     * @param url The URL containing the region name (e.g., "https://host/query_cur_region/os_usa?...")
+     * @return The region name, or null if not found
+     */
+    public static String extractRegionNameFromUrl(String url) {
+        if (url == null) return null;
+
+        // Look for /query_cur_region/ pattern in the URL
+        int regionStart = url.indexOf("/query_cur_region/");
+        if (regionStart == -1) return null;
+
+        // Extract the part after /query_cur_region/
+        int regionNameStart = regionStart + "/query_cur_region/".length();
+        int regionNameEnd = url.indexOf('/', regionNameStart);
+
+        if (regionNameEnd == -1) {
+            // No trailing slash, look for query parameters or end of string
+            regionNameEnd = url.indexOf('?', regionNameStart);
+            if (regionNameEnd == -1) {
+                regionNameEnd = url.length();
+            }
+        }
+
+        if (regionNameStart >= regionNameEnd) return null;
+
+        String regionName = url.substring(regionNameStart, regionNameEnd);
+        return regionName.trim().isEmpty() ? null : regionName.trim();
+    }
+
+    /**
      * Modifies QueryCurrRegionHttpRsp to point to MITM proxy instead of original game server
      * @param originalResponse The original QueryCurrRegionHttpRsp
+     * @param fallbackRegionName Region name extracted from URL as fallback
      * @return Modified QueryCurrRegionHttpRsp with MITM addresses
      */
-    public static QueryCurrRegionHttpRsp modifyGateServer(QueryCurrRegionHttpRsp originalResponse) {
+    public static QueryCurrRegionHttpRsp modifyGateServer(QueryCurrRegionHttpRsp originalResponse, String fallbackRegionName) {
         try {
             RegionInfo originalRegion = originalResponse.getRegionInfo();
+
+            // Extract and store the original server configuration in DynamicServerConfig
+            String originalHost = originalRegion.getGateserverIp();
+            int originalPort = originalRegion.getGateserverPort();
+            String regionName = originalRegion.getAreaType();
+
+            // Fallback to region name from URL if AreaType is empty
+            if ((regionName == null || regionName.isEmpty()) && fallbackRegionName != null && !fallbackRegionName.isEmpty()) {
+                regionName = fallbackRegionName;
+                LOGGER.debug("Using fallback region name from URL: '{}'", regionName);
+            }
+
+            // Only store if we have valid server information
+            if (originalHost != null && !originalHost.isEmpty() && originalPort > 0 && regionName != null && !regionName.isEmpty()) {
+                DynamicServerConfig dynamicConfig = DynamicServerConfig.getInstance();
+                dynamicConfig.updateServerConfig(regionName, originalHost, originalPort);
+                LOGGER.info("Stored dynamic server config for region '{}': {}:{}", regionName, originalHost, originalPort);
+            } else {
+                LOGGER.warn("Invalid server information in region response - host: {}, port: {}, region: {}",
+                           originalHost, originalPort, regionName);
+            }
 
             // Create modified RegionInfo pointing to MITM proxy
             RegionInfo modifiedRegion = RegionInfo.newBuilder(originalRegion)
@@ -128,8 +181,11 @@ public class RegionProtoHandler {
             // Parse protobuf
             QueryCurrRegionHttpRsp originalProtobuf = QueryCurrRegionHttpRsp.parseFrom(decryptedRegionData);
 
-            // Modify to point to MITM
-            QueryCurrRegionHttpRsp modifiedProtobuf = modifyGateServer(originalProtobuf);
+            // Extract region name from URL for fallback
+            String regionNameFromUrl = extractRegionNameFromUrl(requestUrl);
+
+            // Modify to point to MITM with region name fallback
+            QueryCurrRegionHttpRsp modifiedProtobuf = modifyGateServer(originalProtobuf, regionNameFromUrl);
 
             // Re-encrypt and sign
             com.lunagcm.mitm.http.objects.QueryCurRegionRspJson modifiedJson = CryptoUtil.encryptAndSignRegionData(

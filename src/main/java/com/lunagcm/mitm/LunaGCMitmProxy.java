@@ -14,14 +14,17 @@ public class LunaGCMitmProxy {
             // 1. Load cryptographic keys
             CryptoUtil.loadKeys();
 
-            // 2. Start HTTP Dispatch Proxy
-            DispatchProxy httpProxy = new DispatchProxy();
-            httpProxy.start();
-
-            // 3. Start KCP Game Proxy
+            // 2. Start KCP Game Proxy first
             KcpGameProxy kcpProxy = new KcpGameProxy();
 
-            LOGGER.info("LunaGC MITM Proxy started successfully.");
+            // 3. Start HTTP Dispatch Proxy with KCP proxy reference for region mapping
+            DispatchProxy httpProxy = new DispatchProxy(kcpProxy);
+            httpProxy.start();
+
+            LOGGER.info("LunaGC MITM Proxy started successfully with dynamic server configuration.");
+            LOGGER.info("HTTP Dispatch Proxy listening on port {}", com.lunagcm.mitm.config.ProxyConfig.PROXY_DISPATCH_PORT);
+            LOGGER.info("KCP Game Proxy listening on port {}", com.lunagcm.mitm.config.ProxyConfig.PROXY_GAME_PORT);
+
             // Keep the main thread alive
             Thread.currentThread().join();
         } catch (Exception e) {

@@ -1,11 +1,11 @@
 package com.lunagcm.mitm.config;
 
 public class ProxyConfig {
-    // 真实的 LunaGC 服务器地址
+    // 真实的 LunaGC 服务器地址（作为默认配置）
     public static final String TARGET_DISPATCH_HOST = "127.0.0.1"; // 假设在本地运行
     public static final int TARGET_DISPATCH_PORT = 8088;
     public static final String TARGET_GAME_HOST = "127.0.0.1"; // 假设在本地运行
-    public static final int TARGET_GAME_PORT = 22101;
+    public static final int TARGET_GAME_PORT = 22105; // 更新为实际的游戏服务器端口
 
     // 代理监听地址和端口
     public static final String PROXY_LISTEN_ADDRESS = "0.0.0.0";
@@ -14,6 +14,15 @@ public class ProxyConfig {
 
     // HTTPS 配置
     public static final boolean TARGET_DISPATCH_HTTPS = true; // 目标 dispatch 是否使用 HTTPS
+
+    // 动态服务器配置
+    public static final boolean ENABLE_DYNAMIC_SERVER_CONFIG = true; // 启用动态服务器配置
+    public static final long SERVER_CONFIG_EXPIRE_TIME = 5 * 60 * 1000; // 服务器配置过期时间（毫秒）
+    public static final long CONFIG_CLEANUP_INTERVAL = 60 * 1000; // 配置清理间隔（毫秒）
+
+    // 区域映射配置
+    public static final boolean ENABLE_CLIENT_REGION_MAPPING = true; // 启用客户端区域映射
+    public static final long REGION_MAPPING_EXPIRE_TIME = 10 * 60 * 1000; // 区域映射过期时间（毫秒）
 
     // 密钥文件路径 (相对于 resources 目录)
     public static final String KEY_PATH_DISPATCH_KEY = "/keys/dispatchKey.bin";
