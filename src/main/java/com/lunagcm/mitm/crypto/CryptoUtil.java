@@ -1,17 +1,20 @@
 package com.lunagcm.mitm.crypto;
 
 import com.lunagcm.mitm.config.ProxyConfig;
+import com.lunagcm.mitm.http.objects.QueryCurRegionRspJson;
 import com.lunagcm.mitm.utils.Base64;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -174,5 +177,110 @@ public final class CryptoUtil {
         publicSignature.initVerify(SERVER_SIGNING_PUBLIC_KEY);
         publicSignature.update(data);
         return publicSignature.verify(Base64.decode(signatureBase64));
+    }
+
+    /**
+     * Encrypts and signs region data similar to server-side implementation
+     * @param regionInfo The raw region info bytes to encrypt
+     * @param key_id The client's key ID for encryption
+     * @return QueryCurRegionRspJson containing encrypted content and signature
+     * @throws Exception if encryption or signing fails
+     */
+    public static QueryCurRegionRspJson encryptAndSignRegionData(byte[] regionInfo, String key_id) throws Exception {
+        if (key_id == null) {
+            throw new Exception("Key ID was not set");
+        }
+
+        PublicKey clientPublicKey = ENCRYPTION_KEYS.get(Integer.valueOf(key_id));
+        if (clientPublicKey == null) {
+            throw new Exception("Client public key for key_id " + key_id + " not found");
+        }
+
+        // RSA encrypt regionInfo in chunks
+        Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, clientPublicKey);
+
+        ByteArrayOutputStream encryptedRegionInfoStream = new ByteArrayOutputStream();
+
+        // RSA chunk size: 256 bytes - 11 bytes padding = 245 bytes
+        int chunkSize = 256 - 11;
+        int regionInfoLength = regionInfo.length;
+        int numChunks = (int) Math.ceil(regionInfoLength / (double) chunkSize);
+
+        LOGGER.debug("Encrypting region info: {} bytes in {} chunks", regionInfoLength, numChunks);
+
+        for (int i = 0; i < numChunks; i++) {
+            int start = i * chunkSize;
+            int end = Math.min((i + 1) * chunkSize, regionInfoLength);
+            byte[] chunk = Arrays.copyOfRange(regionInfo, start, end);
+            byte[] encryptedChunk = cipher.doFinal(chunk);
+            encryptedRegionInfoStream.write(encryptedChunk);
+        }
+
+        // Sign the original regionInfo with server's private key
+        Signature privateSignature = Signature.getInstance("SHA256withRSA");
+        if (CUR_SIGNING_KEY == null) {
+            throw new Exception("Server signing private key not loaded");
+        }
+        privateSignature.initSign(CUR_SIGNING_KEY);
+        privateSignature.update(regionInfo);
+        byte[] signatureBytes = privateSignature.sign();
+
+        // Create response object
+        QueryCurRegionRspJson response = new QueryCurRegionRspJson();
+        response.content = Base64.encode(encryptedRegionInfoStream.toByteArray());
+        response.sign = Base64.encode(signatureBytes);
+
+        LOGGER.debug("Generated encrypted region response: content length={}, signature length={}",
+                    response.content.length(), response.sign.length());
+
+        return response;
+    }
+
+    /**
+     * Decrypts region data that was encrypted with RSA
+     * @param encryptedContent Base64 encoded encrypted content
+     * @param key_id The key ID to use for decryption
+     * @return Decrypted region info bytes
+     * @throws Exception if decryption fails
+     */
+    public static byte[] decryptRegionData(String encryptedContent, String key_id) throws Exception {
+        if (key_id == null) {
+            throw new Exception("Key ID was not set for decryption");
+        }
+
+        PrivateKey privateKey = KEY_ID_PRIVATE_KEYS.get(Integer.valueOf(key_id));
+        if (privateKey == null) {
+            throw new Exception("Private key for key_id " + key_id + " not found for decryption");
+        }
+
+        // Decode Base64 content
+        byte[] encryptedBytes = Base64.decode(encryptedContent);
+
+        // RSA decrypt in chunks
+        Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        cipher.init(Cipher.DECRYPT_MODE, privateKey);
+
+        ByteArrayOutputStream decryptedStream = new ByteArrayOutputStream();
+
+        // RSA encrypted chunk size is 256 bytes
+        int chunkSize = 256;
+        int encryptedLength = encryptedBytes.length;
+        int numChunks = (int) Math.ceil(encryptedLength / (double) chunkSize);
+
+        LOGGER.debug("Decrypting region info: {} bytes in {} chunks", encryptedLength, numChunks);
+
+        for (int i = 0; i < numChunks; i++) {
+            int start = i * chunkSize;
+            int end = Math.min((i + 1) * chunkSize, encryptedLength);
+            byte[] encryptedChunk = Arrays.copyOfRange(encryptedBytes, start, end);
+            byte[] decryptedChunk = cipher.doFinal(encryptedChunk);
+            decryptedStream.write(decryptedChunk);
+        }
+
+        byte[] decryptedData = decryptedStream.toByteArray();
+        LOGGER.debug("Successfully decrypted {} bytes", decryptedData.length);
+
+        return decryptedData;
     }
 }

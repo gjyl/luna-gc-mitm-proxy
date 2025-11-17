@@ -2,6 +2,7 @@ package com.lunagcm.mitm.http;
 
 import com.lunagcm.mitm.config.ProxyConfig;
 import com.lunagcm.mitm.crypto.CryptoUtil;
+import com.lunagcm.mitm.proto.RegionProtoHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -262,11 +263,96 @@ public class DispatchProxy implements Runnable {
 
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
 
-            // Log special responses if needed
+            // Handle special responses
+            LOGGER.debug("Processing response for path: {}", path);
             if (path.startsWith("/query_cur_region")) {
-                LOGGER.info("Intercepted /query_cur_region response ({}): {}", targetUri, new String(response.body(), StandardCharsets.UTF_8));
-                // Here you might parse QueryCurRegionRspJson if it were needed for KCP setup,
-                // but for KCP, the key exchange is done separately.
+                LOGGER.info("Intercepted /query_cur_region response from: {}", targetUri);
+
+                try {
+                    // Process the response to modify gate server addresses
+                    String modifiedResponse = RegionProtoHandler.processRegionResponse(response.body(), targetUri.toString());
+
+                    if (modifiedResponse != null) {
+                        LOGGER.info("Successfully modified /query_cur_region response to point to MITM proxy");
+
+                        // Write modified response back to client
+                        String statusText = getStatusText(response.statusCode());
+                        String statusLine = String.format("HTTP/1.1 %d %s\r\n", response.statusCode(), statusText);
+                        clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
+
+                        // Copy original headers, but update content-type if needed
+                        response.headers().map().forEach((name, values) -> {
+                            try {
+                                for (String value : values) {
+                                    if ("content-length".equalsIgnoreCase(name)) {
+                                        // Update content-length to match modified response
+                                        clientOut.write(String.format("%s: %d\r\n", name, modifiedResponse.getBytes(StandardCharsets.UTF_8).length).getBytes(StandardCharsets.UTF_8));
+                                    } else {
+                                        clientOut.write(String.format("%s: %s\r\n", name, value).getBytes(StandardCharsets.UTF_8));
+                                    }
+                                }
+                            } catch (IOException e) {
+                                LOGGER.error("Error writing HTTP response header: {}", e.getMessage());
+                            }
+                        });
+
+                        clientOut.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                        clientOut.write(modifiedResponse.getBytes(StandardCharsets.UTF_8));
+                        clientOut.flush();
+                        return; // Early return to skip the normal response writing
+                    } else {
+                        LOGGER.error("Failed to process /query_cur_region response, sending original");
+                    }
+                } catch (Exception e) {
+                    LOGGER.error("Error processing /query_cur_region response", e);
+                }
+
+                // Fallback: log and send original response
+                LOGGER.info("Original /query_cur_region response: {}", new String(response.body(), StandardCharsets.UTF_8));
+            } else if (path.startsWith("/query_region_list")) {
+                LOGGER.info("Intercepted /query_region_list response from: {}", targetUri);
+
+                try {
+                    // Process the response to modify dispatch URLs
+                    byte[] modifiedResponse = RegionProtoHandler.processRegionListResponse(response.body());
+
+                    if (modifiedResponse != null) {
+                        LOGGER.info("Successfully modified /query_region_list response to point to MITM proxy");
+
+                        // Write modified response back to client
+                        String statusText = getStatusText(response.statusCode());
+                        String statusLine = String.format("HTTP/1.1 %d %s\r\n", response.statusCode(), statusText);
+                        clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
+
+                        // Copy original headers, but update content-length
+                        response.headers().map().forEach((name, values) -> {
+                            try {
+                                for (String value : values) {
+                                    if ("content-length".equalsIgnoreCase(name)) {
+                                        // Update content-length to match modified response
+                                        clientOut.write(String.format("%s: %d\r\n", name, modifiedResponse.length).getBytes(StandardCharsets.UTF_8));
+                                    } else {
+                                        clientOut.write(String.format("%s: %s\r\n", name, value).getBytes(StandardCharsets.UTF_8));
+                                    }
+                                }
+                            } catch (IOException e) {
+                                LOGGER.error("Error writing HTTP response header: {}", e.getMessage());
+                            }
+                        });
+
+                        clientOut.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                        clientOut.write(modifiedResponse);
+                        clientOut.flush();
+                        return; // Early return to skip the normal response writing
+                    } else {
+                        LOGGER.error("Failed to process /query_region_list response, sending original");
+                    }
+                } catch (Exception e) {
+                    LOGGER.error("Error processing /query_region_list response", e);
+                }
+
+                // Fallback: log and send original response
+                LOGGER.info("Original /query_region_list response: {}", new String(response.body(), StandardCharsets.UTF_8));
             }
 
             // Write response back to client

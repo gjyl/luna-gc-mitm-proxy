@@ -65,6 +65,9 @@ dependencies {
     // FastUtil collections (for opcode mapping)
     implementation 'it.unimi.dsi:fastutil:8.5.12'
 
+    // JSON processing
+    implementation 'com.google.code.gson:gson:2.10.1'
+
     // ******************************************************
     // 以下是您添加的本地 JAR 依赖，这是 Gradle 简化之处！
     // 确保这些JAR文件位于项目根目录下的 'lib' 文件夹中
