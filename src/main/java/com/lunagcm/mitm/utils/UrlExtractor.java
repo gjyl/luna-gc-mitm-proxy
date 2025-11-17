@@ -72,14 +72,16 @@ public class UrlExtractor {
             // 使用原始主机构建URI
             try {
                 String protocol = "https"; // 官方服务器通常使用HTTPS
-                String pathOnly = extractPathOnly(fullUrl);
-                String newQuery = removeOriginalHostParam(queryString);
+
+                // 处理查询字符串中的特殊情况：original_host参数可能包含多余的 ? 符号
+                String cleanedQuery = cleanQueryString(queryString);
+                String newQuery = removeOriginalHostParam(cleanedQuery);
 
                 String targetUrl;
                 if (newQuery != null && !newQuery.isEmpty()) {
-                    targetUrl = String.format("%s://%s%s?%s", protocol, originalHost, pathOnly, newQuery);
+                    targetUrl = String.format("%s://%s%s?%s", protocol, originalHost, originalPath, newQuery);
                 } else {
-                    targetUrl = String.format("%s://%s%s", protocol, originalHost, pathOnly);
+                    targetUrl = String.format("%s://%s%s", protocol, originalHost, originalPath);
                 }
 
                 URI targetUri = new URI(targetUrl);
@@ -105,6 +107,13 @@ public class UrlExtractor {
      */
     private static URI buildDefaultUri(String path, String queryString) {
         try {
+            // 如果启用了原始主机转发但没有找到 original_host，则抛出错误
+            if (ProxyConfig.ENABLE_ORIGINAL_HOST_FORWARDING) {
+                throw new RuntimeException("Original host forwarding is enabled but no original_host parameter found. " +
+                    "This request cannot be processed safely.");
+            }
+
+            // 使用默认配置（仅用于非原始主机转发模式）
             String protocol = ProxyConfig.TARGET_DISPATCH_HTTPS ? "https" : "http";
             String fullUrl;
 
@@ -241,6 +250,43 @@ public class UrlExtractor {
             LOGGER.warn("Failed to extract path from URL: {}", url, e);
             return "/";
         }
+    }
+
+    /**
+     * 清理查询字符串，处理格式错误
+     * @param query 原始查询字符串
+     * @return 清理后的查询字符串
+     */
+    private static String cleanQueryString(String query) {
+        if (query == null || query.isEmpty()) {
+            return query;
+        }
+
+        // 检查 original_host 参数是否包含非法的 ? 符号
+        int originalHostIndex = query.indexOf(ProxyConfig.ORIGINAL_HOST_PARAM_NAME + "=");
+        if (originalHostIndex >= 0) {
+            int hostValueStart = originalHostIndex + ProxyConfig.ORIGINAL_HOST_PARAM_NAME.length() + 1;
+            int nextParamIndex = query.indexOf('&', hostValueStart);
+            int questionMarkIndex = query.indexOf('?', hostValueStart);
+
+            if (questionMarkIndex >= 0 && (nextParamIndex == -1 || questionMarkIndex < nextParamIndex)) {
+                // 找到了非法的 ? 符号，需要修正
+                String beforeQuestion = query.substring(0, questionMarkIndex);
+                String afterQuestion = questionMarkIndex + 1 < query.length() ?
+                    query.substring(questionMarkIndex + 1) : "";
+
+                // 将 ? 替换为 & 来连接剩余的参数
+                if (!afterQuestion.isEmpty()) {
+                    query = beforeQuestion + "&" + afterQuestion;
+                } else {
+                    query = beforeQuestion;
+                }
+
+                LOGGER.debug("Cleaned query string, removed illegal ? separator: {}", query);
+            }
+        }
+
+        return query;
     }
 
     /**

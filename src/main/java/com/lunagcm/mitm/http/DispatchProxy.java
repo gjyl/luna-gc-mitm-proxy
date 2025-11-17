@@ -236,8 +236,6 @@ public class DispatchProxy implements Runnable {
             String requestLine = headerLines[0].trim();
 
             LOGGER.debug("Full request headers: {}", headersSection);
-            LOGGER.debug("Request body: [{}]", body);
-            LOGGER.debug("Request line: [{}]", requestLine);
 
             // Simple HTTP request parsing - handle both GET and POST
             Pattern getPattern = Pattern.compile("GET\\s+(.+)\\s+HTTP/1\\.1", Pattern.CASE_INSENSITIVE);
@@ -283,6 +281,45 @@ public class DispatchProxy implements Runnable {
                 return;
             }
 
+            // 输出请求体内容（截断过长的内容）
+            String logBody = body;
+            if (logBody != null && logBody.length() > 200) {
+                logBody = body.substring(0, 200) + "... (truncated, total " + body.length() + " bytes)";
+            }
+            LOGGER.debug("Request body: [{}]", logBody);
+            LOGGER.debug("Request line: [{}]", requestLine);
+
+            // 输出重要请求信息（在解析完成后）
+            String requestMethod = isGetRequest ? "GET" : "POST";
+            LOGGER.info("HTTP Request - Method: {}, Path: {}, Query: {}, Body length: {} bytes, From: {}",
+                      requestMethod,
+                      path,
+                      queryString,
+                      body != null ? body.length() : 0,
+                      clientSocket.getInetAddress());
+
+            // 检查是否为需要隔离的监控路径（在发送请求之前检查）
+            if (ProxyConfig.ENABLE_MONITORING_PATH_ISOLATION && isIsolatedMonitoringPath(path)) {
+                LOGGER.info("Isolated monitoring request blocked: {} from {}", path, clientSocket.getInetAddress());
+
+                // 返回模拟的成功响应，避免客户端重试
+                String mockResponse = createMockMonitoringResponse(path);
+                if (mockResponse != null) {
+                    // Write mock response back to client
+                    String statusLine = "HTTP/1.1 200 OK\r\n";
+                    clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("Content-Type: application/json\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write(String.format("Content-Length: %d\r\n", mockResponse.getBytes(StandardCharsets.UTF_8).length).getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("Connection: close\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                    clientOut.write(mockResponse.getBytes(StandardCharsets.UTF_8));
+                    clientOut.flush();
+
+                    LOGGER.debug("Sent mock response for isolated path: {}", path);
+                }
+                return;
+            }
+
             // 构建目标URI，支持原始主机转发
             URI targetUri = UrlExtractor.buildTargetUri(path, queryString);
 
@@ -315,30 +352,31 @@ public class DispatchProxy implements Runnable {
                 return;
             }
 
-            LOGGER.debug("Forwarding HTTP request: {} -> {}", clientSocket.getInetAddress(), targetUri);
+            LOGGER.info("Forwarding HTTP request to: {} {}", targetUri.getHost(), targetUri.getPath());
 
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
 
-            // 检查是否为需要隔离的监控路径
-            if (ProxyConfig.ENABLE_MONITORING_PATH_ISOLATION && isIsolatedMonitoringPath(path)) {
-                LOGGER.info("Isolated monitoring request blocked: {} from {}", path, clientSocket.getInetAddress());
+            // 输出响应信息
+            String responseBodyStr = new String(response.body(), StandardCharsets.UTF_8);
+            String logResponseBody = responseBodyStr;
+            if (logResponseBody.length() > 500) {
+                logResponseBody = responseBodyStr.substring(0, 500) + "... (truncated, total " + response.body().length + " bytes)";
+            }
 
-                // 返回模拟的成功响应，避免客户端重试
-                String mockResponse = createMockMonitoringResponse(path);
-                if (mockResponse != null) {
-                    // Write mock response back to client
-                    String statusLine = "HTTP/1.1 200 OK\r\n";
-                    clientOut.write(statusLine.getBytes(StandardCharsets.UTF_8));
-                    clientOut.write("Content-Type: application/json\r\n".getBytes(StandardCharsets.UTF_8));
-                    clientOut.write(String.format("Content-Length: %d\r\n", mockResponse.getBytes(StandardCharsets.UTF_8).length).getBytes(StandardCharsets.UTF_8));
-                    clientOut.write("Connection: close\r\n".getBytes(StandardCharsets.UTF_8));
-                    clientOut.write("\r\n".getBytes(StandardCharsets.UTF_8));
-                    clientOut.write(mockResponse.getBytes(StandardCharsets.UTF_8));
-                    clientOut.flush();
+            LOGGER.info("HTTP Response - Status: {}, Content-Type: {}, Content-Length: {} bytes",
+                      response.statusCode(),
+                      response.headers().firstValue("Content-Type").orElse("unknown"),
+                      response.body().length);
 
-                    LOGGER.debug("Sent mock response for isolated path: {}", path);
-                }
-                return;
+            // 对于错误响应，输出更详细信息
+            if (response.statusCode() >= 400) {
+                LOGGER.error("HTTP Error Response: {} from {}, Body: {}",
+                           response.statusCode(), targetUri, logResponseBody);
+            } else if (path.startsWith("/query_cur_region") && response.statusCode() != 200) {
+                LOGGER.warn("QueryCurRegion non-200 response: {} from {}, Body: {}",
+                            response.statusCode(), targetUri, logResponseBody);
+            } else {
+                LOGGER.debug("HTTP Response Body: {}", logResponseBody);
             }
 
             // Handle special responses
@@ -357,8 +395,23 @@ public class DispatchProxy implements Runnable {
                         LOGGER.info("Registered region '{}' mapping for HTTP client {}", regionName, clientAddress);
                     }
 
+                    // Build the full original request URL for key_id extraction
+                    // We need to use the original host and query string, not the cleaned ones
+                    String originalHost = UrlExtractor.extractOriginalHost(path + "?" + queryString);
+                    String originalRequestUrl;
+
+                    if (originalHost != null) {
+                        originalRequestUrl = String.format("https://%s%s%s", originalHost, path,
+                            queryString != null && !queryString.isEmpty() ? "?" + queryString : "");
+                    } else {
+                        // Fallback to targetUri
+                        originalRequestUrl = String.format("%s://%s:%d%s%s",
+                            targetUri.getScheme(), targetUri.getHost(), targetUri.getPort(),
+                            path, queryString != null && !queryString.isEmpty() ? "?" + queryString : "");
+                    }
+
                     // Process the response to modify gate server addresses
-                    String modifiedResponse = RegionProtoHandler.processRegionResponse(response.body(), targetUri.toString());
+                    String modifiedResponse = RegionProtoHandler.processRegionResponse(response.body(), originalRequestUrl);
 
                     if (modifiedResponse != null) {
                         LOGGER.info("Successfully modified /query_cur_region response to point to MITM proxy");

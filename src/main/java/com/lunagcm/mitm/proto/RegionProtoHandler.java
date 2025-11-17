@@ -41,9 +41,28 @@ public class RegionProtoHandler {
     public static com.lunagcm.mitm.http.objects.QueryCurRegionRspJson parseResponse(byte[] responseBody) {
         try {
             String responseStr = new String(responseBody, StandardCharsets.UTF_8);
+
+            // Check if response is empty or obviously not JSON
+            if (responseStr == null || responseStr.trim().isEmpty()) {
+                LOGGER.warn("Empty response received");
+                return null;
+            }
+
+            // Check if response looks like an error message
+            if (responseStr.contains("Internal server error") ||
+                responseStr.contains("Cannot invoke") ||
+                responseStr.contains("Exception") ||
+                !responseStr.trim().startsWith("{")) {
+                LOGGER.error("Response appears to be an error message: {}", responseStr);
+                return null;
+            }
+
             return gson.fromJson(responseStr, com.lunagcm.mitm.http.objects.QueryCurRegionRspJson.class);
         } catch (Exception e) {
             LOGGER.error("Failed to parse QueryCurRegion response", e);
+            // Log the actual response content for debugging
+            String responseStr = new String(responseBody, StandardCharsets.UTF_8);
+            LOGGER.error("Actual response content: {}", responseStr);
             return null;
         }
     }
@@ -88,6 +107,45 @@ public class RegionProtoHandler {
 
         String regionName = url.substring(regionNameStart, regionNameEnd);
         return regionName.trim().isEmpty() ? null : regionName.trim();
+    }
+
+    /**
+     * 从完整的URL中提取主机部分（包含端口，如果有的话）
+     * @param url 完整的URL（例如 "https://os-usa.hoyoverse.com/query_cur_region/os_usa" 或 "https://hk4e-api-os.hoyoverse.com"）
+     * @return 主机部分（例如 "os-usa.hoyoverse.com" 或 "hk4e-api-os.hoyoverse.com"），如果提取失败则返回null
+     */
+    private static String extractHostFromUrl(String url) {
+        if (url == null || url.trim().isEmpty()) {
+            return null;
+        }
+
+        try {
+            // 移除前后空格
+            url = url.trim();
+
+            // 确保URL包含协议，如果没有则添加默认的https协议
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                url = "https://" + url;
+            }
+
+            java.net.URI uri = new java.net.URI(url);
+            String host = uri.getHost();
+
+            if (host != null && !host.isEmpty()) {
+                int port = uri.getPort();
+                // 如果有非标准端口，也包含在主机信息中
+                if (port != -1 && port != 80 && port != 443) {
+                    return host + ":" + port;
+                }
+                return host;
+            }
+
+            LOGGER.warn("Failed to extract host from URL: {}", url);
+            return null;
+        } catch (Exception e) {
+            LOGGER.error("Error extracting host from URL: {}", url, e);
+            return null;
+        }
     }
 
     /**
@@ -166,6 +224,12 @@ public class RegionProtoHandler {
             com.lunagcm.mitm.http.objects.QueryCurRegionRspJson originalJson = parseResponse(originalResponse);
             if (originalJson == null) {
                 LOGGER.error("Failed to parse original response");
+                return null;
+            }
+
+            // Check if response contains content field
+            if (originalJson.content == null || originalJson.content.isEmpty()) {
+                LOGGER.error("Response does not contain valid content field: {}", originalJson);
                 return null;
             }
 
@@ -282,10 +346,18 @@ public class RegionProtoHandler {
                 String mitmDispatchUrl = String.format("http://127.0.0.1:%d/query_cur_region/%s",
                                                         ProxyConfig.PROXY_DISPATCH_PORT, regionName);
 
-                // 如果启用了原始主机转发且有原始主机信息，添加original_host参数
-                if (ProxyConfig.ENABLE_ORIGINAL_HOST_FORWARDING && originalHost != null && !originalHost.isEmpty()) {
-                    mitmDispatchUrl = UrlExtractor.addOriginalHostToUrl(mitmDispatchUrl, originalHost);
-                    LOGGER.debug("Added original_host to MITM dispatch URL: {}", mitmDispatchUrl);
+                // 如果启用了原始主机转发，从原始dispatch URL中提取主机信息作为original_host
+                if (ProxyConfig.ENABLE_ORIGINAL_HOST_FORWARDING) {
+                    String regionOriginalHost = extractHostFromUrl(originalDispatchUrl);
+                    if (regionOriginalHost != null && !regionOriginalHost.isEmpty()) {
+                        mitmDispatchUrl = UrlExtractor.addOriginalHostToUrl(mitmDispatchUrl, regionOriginalHost);
+                        LOGGER.debug("Added region-specific original_host '{}' to MITM dispatch URL: {} from original URL: {}",
+                                   regionOriginalHost, mitmDispatchUrl, originalDispatchUrl);
+                    } else if (originalHost != null && !originalHost.isEmpty()) {
+                        // 降级：使用从请求URL提取的original_host
+                        mitmDispatchUrl = UrlExtractor.addOriginalHostToUrl(mitmDispatchUrl, originalHost);
+                        LOGGER.debug("Added fallback original_host '{}' to MITM dispatch URL: {}", originalHost, mitmDispatchUrl);
+                    }
                 }
 
                 RegionSimpleInfo modifiedRegion;

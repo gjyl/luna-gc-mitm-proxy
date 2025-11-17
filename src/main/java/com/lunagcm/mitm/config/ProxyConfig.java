@@ -2,10 +2,11 @@ package com.lunagcm.mitm.config;
 
 public class ProxyConfig {
     // 真实的 LunaGC 服务器地址（作为默认配置）
-    public static final String TARGET_DISPATCH_HOST = "127.0.0.1"; // 假设在本地运行
+    // 当启用原始主机转发时，这些作为回退配置，实际会使用请求中的 original_host
+    public static final String TARGET_DISPATCH_HOST = "127.0.0.1"; // 默认本地服务器
     public static final int TARGET_DISPATCH_PORT = 8088;
-    public static final String TARGET_GAME_HOST = "127.0.0.1"; // 假设在本地运行
-    public static final int TARGET_GAME_PORT = 22105; // 更新为实际的游戏服务器端口
+    public static final String TARGET_GAME_HOST = "127.0.0.1"; // 默认本地服务器
+    public static final int TARGET_GAME_PORT = 22105;
 
     // 代理监听地址和端口
     public static final String PROXY_LISTEN_ADDRESS = "0.0.0.0";
@@ -25,7 +26,7 @@ public class ProxyConfig {
     public static final long REGION_MAPPING_EXPIRE_TIME = 10 * 60 * 1000; // 区域映射过期时间（毫秒）
 
     // 原始主机转发配置
-    public static final boolean ENABLE_ORIGINAL_HOST_FORWARDING = true; // 启用原始主机转发
+    public static final boolean ENABLE_ORIGINAL_HOST_FORWARDING = false; // 启用原始主机转发
     public static final String ORIGINAL_HOST_PARAM_NAME = "original_host"; // 原始主机参数名
 
     // 监控路径隔离配置
@@ -34,9 +35,17 @@ public class ProxyConfig {
         "/log",              // 日志上传路径
         "/crash/dataUpload", // 崩溃数据上传路径
         "/dataUpload",       // 通用数据上传路径
-        "/telemetry",        // 遥测数据路径
-        "/analytics",        // 分析数据路径
-        "/metrics"           // 指标数据路径
+        "/telemetry",
+        "/analytics",
+        "/metrics",
+        "/login-platform",
+        "/sdk",
+        "/mdk",
+        "/device-fp",       // 设备指纹相关路径
+        "/upload",
+        "/combo",
+        "/file",
+        "/webres"
     };
 
     // 密钥文件路径 (相对于 resources 目录)
